@@ -333,6 +333,7 @@ function autoPose(e, v, t, dt) {
   else if (e.state === 'fight') g = { ...REST, y: -.08, neck: -.15, mouth: .45 };
   else if (e.mood > 1) g = S.diet === 'plants' ? { ...REST, neck: -.2 + beat(5, .18), neckY: beat(3.1, .35), tail: e.sp === 'ankylo' || e.sp === 'edmonto' ? beat(4, .5) : 0, lift: Math.max(0, beat(3.4)) * .5 } : { ...REST, y: -.1, mouth: .5 + beat(3, .3), neck: beat(1.7, .1) };
   else if (e.headT > G.time || e.mood > 0) g = { ...REST, neck: .28, pitch: .05, neckY: e.headT > G.time ? toMe() : toMe() * .6 };
+  else if (!e.moving && e.act) { const low = reachPose(u, .3 / e.scale).pose; g = e.act === 'rest' ? { ...REST, y: -.42, neck: -.32, pitch: .06, mouth: Math.max(0, beat(.6)) * .08 } : e.act === 'watch' ? { ...REST, neck: .3, pitch: -.02, neckY: beat(.45, .7) } : e.act === 'dig' ? { ...low, neckY: beat(9, .3), mouth: .2 } : e.act === 'drink' ? { ...low, mouth: Math.max(0, beat(5)) * .4 } : { ...low, neckY: beat(2.2, .4) }; rate = e.act === 'rest' ? 2.5 : 5; }
   else if (e.creep || e.state === 'stalk') g = { ...REST, y: -.22, neck: -.25 };
   else if (!e.moving && S.diet === 'plants' && S.sz > 6 && Math.sin(t * .23 + e.id * 2.1) > -.1 && !(e.alertT > G.time)) g = reachPose(u, .3 / e.scale).pose;
   if (e.hp < e.maxHp * .45 && !mv) g = { ...g, y: g.y - .08, neck: g.neck - .08 };

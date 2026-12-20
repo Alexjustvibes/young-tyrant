@@ -456,14 +456,14 @@ function learnClaw() { if (G.F.claw) return; G.F.claw = 1; toast(`You have learn
 
 /* =============== play fights =============== */
 function startPlay(s) {
-  if (G.play) return; G.play = { s, n: 0, t: 0, got: 0 }; s.job = 'play'; s.nip = null; s.nipT = G.time + 1.6; say('chirp', s, 1);
+  if (G.play) return; G.play = { s, n: 0, t: 0, got: 0 }; setDo(s, null, 0); s.job = 'play'; s.nip = null; s.nipT = G.time + 1.6; say('chirp', s, 1);
   toast(stage() === 1 && !G.F.claw ? `It hooks at you with its claws. Nip it three times (${ui.keyName('bite')}) to learn how.` : `Play fight: nip it three times (${ui.keyName('bite')}) to win.`);
 }
 function playHit() {
   const g = G.play, s = g.s; g.n++; say('chirp', s, 1); play('hit', 0, .3); ui.burst(s.x, s.y, .2, { n: 6, color: '#8a7a5a', spread: .8, up: .8, size: .04 }); const a = angTo(G.p, s); if (canWalk(s, s.x + Math.cos(a) * 5, s.y + Math.sin(a) * 5)) { s.x += Math.cos(a) * 5; s.y += Math.sin(a) * 5; } s.nip = null; s.nipT = G.time + R(.8, 1.6); G.shake = Math.max(G.shake, .12);
   if (g.n < 3) return void toast(`Nip ${g.n} of 3`); endPlay(); G.F.bond++; s.tiredT = G.time + 28; s.headT = G.time + 2.5; toast('You won the play fight.'); if (stage() === 0) goalAdd('play'); else if (!G.F.claw) learnClaw();
 }
-function nuzzle(e) { const p = G.p; say('chirp', e, .9); play('croon', 0, .3); e.headT = e.cuddle = G.time + 3; G.punch = .25; rumbleSoft(); if (G.time > (e.nuzT || 0)) { e.nuzT = G.time + 40; p.hp = Math.min(100, p.hp + 5); G.F.bond = (G.F.bond || 0) + 1; } toast(chance(.5) ? 'Your sibling leans its head against yours.' : 'Your sibling presses in close and chirps.'); }
+function nuzzle(e) { const p = G.p; setDo(e, null, 0); say('chirp', e, .9); play('croon', 0, .3); e.headT = e.cuddle = G.time + 3; G.punch = .25; rumbleSoft(); if (G.time > (e.nuzT || 0)) { e.nuzT = G.time + 40; p.hp = Math.min(100, p.hp + 5); G.F.bond = (G.F.bond || 0) + 1; } toast(chance(.5) ? 'Your sibling leans its head against yours.' : 'Your sibling presses in close and chirps.'); }
 const rumbleSoft = () => ui.rumble && ui.rumble(.15, .3, 120);
 function endPlay() { if (!G.play) return; G.play.s.job = 'idle'; G.play.s.nip = null; G.play = null; }
 function thinkPlay(e, dt) {
@@ -639,7 +639,65 @@ function kinEat(e, dt) {
   face(e, c, dt); const bite = Math.min(c.meat, (2.5 + 5 * e.scale) * dt); c.meat -= bite; e.food = Math.min(100, e.food + bite * (1 + 3 * (1 - e.scale))); if (c.meat <= 0) c.dead = 1;
 }
 function follow(e, dt, d, near, side) { const p = G.p; if (d > near + 8) { e.running = d > near + 45; moveTo(e, p.x - Math.cos(p.yaw) * near * .8 - Math.sin(p.yaw) * near * .6 * side, p.y - Math.sin(p.yaw) * near * .8 + Math.cos(p.yaw) * near * .6 * side, e.running ? 24 + p.growth * .06 : 7 + p.growth * .06, dt); } else e.moving = false; }
+/* ---- family life: they have their own things to do ---- */
+const near2 = (e, x, y, r) => Math.hypot(x - e.x, y - e.y) < r;
+function spotNear(x, y, r0, r1) { for (let k = 0; k < 8; k++) { const a = G.rng() * 6.28, r = R(r0, r1), s = findSpot(x + Math.cos(a) * r, y + Math.sin(a) * r, landT, 4); if (s && !inWater(s[0], s[1])) return s; } return null; }
+function setDo(e, k, secs, o = {}) { e.doing = k; e.doT = G.time + secs; e.act = null; e.nip = null; e.dpt = null; Object.assign(e, o); }
+function sibLife(e, dt, d) {
+  const p = G.p, n = nestPos(), m = findTag('mother'), base = m && dist(m, p) < 260 ? m : p, night = G.night;
+  if (d > 170 && e.doing !== 'tag') setDo(e, 'tag', R(12, 20)); // you went off: catch up
+  if (!e.doing || G.time > e.doT) {
+    const free = allTag('sibling').filter(o => o !== e && !o.dead && o.job === 'idle' && o.doing !== 'tussle' && o.state !== 'fight' && dist(o, e) < 120 && !(G.play && G.play.s === o));
+    const prey = !night && G.ents.find(o => !o.dead && !o.hidden && o.sp === 'mesodma' && dist(o, e) < 170);
+    const k = weighted([['tag', night ? .4 : 2], ['poke', night ? 0 : 3], ['nap', night ? 5 : 1.2], ['tussle', free.length && !night ? 1.6 : 0], ['chase', prey ? 2.2 : 0], ['drink', G.waterSpot && e.water < 60 && !night ? 2 : 0]]);
+    if (k === 'tussle') { const o = pick(free); setDo(e, 'tussle', R(7, 13), { pal: o }); setDo(o, 'tussle', e.doT - G.time, { pal: e }); say('chirp', e, .7); }
+    else if (k === 'chase') { setDo(e, 'chase', 10, { prey }); flee(prey, e, 5, true); }
+    else setDo(e, k, k === 'nap' ? R(18, 34) : k === 'drink' ? 14 : R(10, 20));
+  }
+  e.water = Math.max(0, (e.water ?? R(50, 90)) - dt * .12);
+  const go = (x, y, v) => { e.act = null; e.running = v > 14; return moveTo(e, x, y, v + p.growth * .06, dt); };
+  switch (e.doing) {
+    case 'tag': return follow(e, dt, d, 13 + e.slot * 5 + pSize() * .5, e.slot % 2 ? 1 : -1);
+    case 'poke': { // nose about near the family: a few steps, then head down to sniff
+      if (!e.dpt) { e.dpt = spotNear(base.x, base.y, 10, 60) || [e.x, e.y]; e.dwell = R(2, 5); }
+      if (!near2(e, e.dpt[0], e.dpt[1], 5)) return void go(e.dpt[0], e.dpt[1], 7);
+      e.moving = false; e.act = 'sniff'; e.dwell -= dt; if (chance(dt * .25)) say('sniff', e, .4); if (e.dwell <= 0) e.dpt = null; return; }
+    case 'nap': { const t = m && dist(m, p) < 400 ? m : { x: n.x, y: n.y }, a = e.slot * 2.1; const x = t.x + Math.cos(a) * 12, y = t.y + Math.sin(a) * 12;
+      if (!near2(e, x, y, 5)) return void go(x, y, 8); e.moving = false; e.act = 'rest'; return; }
+    case 'drink': { const w = G.waterSpot; if (!w) return setDo(e, null, 0); if (!near2(e, w[0], w[1], 8)) return void go(w[0], w[1], 9); e.moving = false; e.act = 'drink'; e.water = Math.min(100, e.water + dt * 10); if (e.water > 97) setDo(e, null, 0); return; }
+    case 'chase': { const q = e.prey; if (!q || q.dead) return setDo(e, null, 0); const dq = dist(e, q);
+      if (dq > 200) return setDo(e, null, 0); if (dq < contact(e, q) + 1.5) { q.dead = 1; say('squeak', q, .8); say('chirp', e, 1); const c = carcass(q.x, q.y, SPECIES.mesodma.meat || 2, 'mesodma'); e.job = 'eat'; e.meal = c; e.food = Math.max(0, (e.food || 50) - 20); setDo(e, null, 0); if (dist(e, p) < 120 && !G.F.toldSibHunt) { G.F.toldSibHunt = 1; toast('Your sibling has caught something.'); } return; }
+      e.act = null; e.running = true; moveTo(e, q.x, q.y, 22 + p.growth * .06, dt); return; }
+    case 'tussle': { const o = e.pal; if (!o || o.dead || o.doing !== 'tussle' || o.pal !== e || o.job !== 'idle' || o.headT > G.time) return setDo(e, null, 0); const dd = dist(e, o), ring = contact(e, o) + 5;
+      if (e.nip) { e.nip.t += dt; if (e.nip.t > .5 && e.nip.t < .8) { const a = angTo(e, o); if (canWalk(e, e.x + Math.cos(a) * 30 * dt, e.y + Math.sin(a) * 30 * dt)) { e.x += Math.cos(a) * 30 * dt; e.y += Math.sin(a) * 30 * dt; } e.moving = true; } if (e.nip.t > .8) { e.nip = null; if (dist(e, o) < ring) { say('chirp', o, .6); o.hurtT = G.time; const b = angTo(e, o); if (canWalk(o, o.x + Math.cos(b) * 4, o.y + Math.sin(b) * 4)) { o.x += Math.cos(b) * 4; o.y += Math.sin(b) * 4; } } } else face(e, o, dt, 10); return; }
+      if (dd > ring + 8) return void go(o.x, o.y, 16); const a = angTo(o, e) + .9 * dt * (e.slot % 2 ? 1 : -1); go(o.x + Math.cos(a) * ring, o.y + Math.sin(a) * ring, 10); e.dir += wrap(angTo(e, o) - e.dir) * Math.min(1, dt * 8);
+      if (chance(dt * .7)) e.nip = { t: 0 }; return; }
+  }
+  follow(e, dt, d, 13 + e.slot * 5 + pSize() * .5, e.slot % 2 ? 1 : -1);
+}
+function momLife(e, dt, d) {
+  const p = G.p, n = nestPos(), S = SPECIES.trex, hx = n.x + 24, hy = n.y - 12, night = G.night;
+  if (!e.doing || G.time > e.doT) {
+    const k = night ? 'rest' : weighted([['watch', 3], ['patrol', 2.5], ['rest', 1.6], ['tend', 1.4], ['drink', G.waterSpot && Math.hypot(G.waterSpot[0] - n.x, G.waterSpot[1] - n.y) < 330 && (e.water ?? 70) < 55 ? 3 : 0]]);
+    setDo(e, k, k === 'patrol' ? R(25, 40) : k === 'rest' ? R(20, 40) : k === 'drink' ? 30 : R(10, 18));
+  }
+  e.water = Math.max(0, (e.water ?? R(55, 90)) - dt * .1);
+  const go = (x, y, v) => { e.act = null; e.running = false; return moveTo(e, x, y, v, dt); };
+  switch (e.doing) {
+    case 'watch': if (!near2(e, hx, hy, 10)) return void go(hx, hy, S.speed * 1.4); e.moving = false; e.act = 'watch'; return;
+    case 'rest': if (!near2(e, hx, hy, 10)) return void go(hx, hy, S.speed * 1.2); e.moving = false; e.act = 'rest'; if (chance(dt * .05)) say('mother', e, .25); return;
+    case 'tend': if (!near2(e, n.x + 6, n.y - 6, 12)) return void go(n.x + 6, n.y - 6, S.speed); e.moving = false; e.act = 'dig'; face(e, n, dt, 2);
+      e.digT = (e.digT || 0) - dt; if (e.digT <= 0) { e.digT = R(.8, 1.6); ui.burst(n.x, n.y, .1, { n: 5, color: '#5c4630', spread: 1.4, up: 1.2, size: .08 }); if (dist(e, p) < 200) say('rustle', e, .6); } return;
+    case 'patrol': { if (!e.dpt) { e.dpt = spotNear(n.x, n.y, 40, 95) || [hx, hy]; e.dwell = R(3, 7); e.pact = chance(.5) ? 'sniff' : 'watch'; }
+      if (!near2(e, e.dpt[0], e.dpt[1], 8)) return void go(e.dpt[0], e.dpt[1], S.speed * .9);
+      e.moving = false; e.act = e.pact; e.dwell -= dt; if (chance(dt * .15)) say('sniff', e, .5); if (e.dwell <= 0) e.dpt = null; return; }
+    case 'drink': { const w = G.waterSpot; if (!w) return setDo(e, null, 0); if (!near2(e, w[0], w[1], 12)) return void go(w[0], w[1], S.speed * 1.5);
+      e.moving = false; e.act = 'drink'; e.water = Math.min(100, e.water + dt * 6); if (e.water > 97) setDo(e, 'watch', R(8, 14)); return; }
+  }
+  if (!near2(e, hx, hy, 10)) go(hx, hy, S.speed * 1.4); else face(e, p, dt, 1.5);
+}
 function thinkSib(e, dt, d) {
+  e.act = null;
   const p = G.p, F = G.F, want = pScale() * [.95, .85, 1.04][e.slot % 3]; if (Math.abs(e.scale - want) > .004) { const k = e.hp / e.maxHp; e.scale = want; e.maxHp = bodyHp('trex', want); e.hp = e.maxHp * k; }
   if (e.state === 'fight') return fight(e, dt); if (e.state === 'flee') { e.running = true; if (moveTo(e, e.tx, e.ty, 26, dt) || G.time > e.fleeT) e.state = 'wander'; return; }
   if (G.carry) { const m = G.carry.by; if (dist(e, m) > 34) { e.running = true; moveTo(e, m.x, m.y, 32, dt); } else e.moving = false; return; }
@@ -653,9 +711,10 @@ function thinkSib(e, dt, d) {
     if (!e.roam || G.time > e.roamT) { e.roamT = G.time + R(25, 60); const back = chance(.3), a = G.rng() * 6.28, r = back ? 60 : R(180, 520), s = findSpot(p.x + Math.cos(a) * r, p.y + Math.sin(a) * r, landT, 10); e.roam = s || [e.x, e.y]; }
     if (Math.hypot(e.roam[0] - e.x, e.roam[1] - e.y) > 10) moveTo(e, e.roam[0], e.roam[1], 10, dt); else e.moving = false; return;
   }
-  follow(e, dt, d, 13 + e.slot * 5 + pSize() * .5, e.slot % 2 ? 1 : -1);
+  sibLife(e, dt, d);
 }
 function thinkMother(e, dt, d) {
+  e.act = null;
   const S = SPECIES.trex, p = G.p, F = G.F, n = nestPos();
   if (G.carry && G.carry.by === e) { if (moveTo(e, G.carry.to[0], G.carry.to[1], S.speed * 1.9, dt)) dropPlayer(); return; }
   if (e.state === 'fight') return fight(e, dt); if (e.state === 'flee') { e.state = 'wander'; }
@@ -665,14 +724,14 @@ function thinkMother(e, dt, d) {
     case 'eat': return kinEat(e, dt);
     case 'come': e.running = d > 60; if (d < 42) { e.job = 'idle'; e.homeT = G.time + 6; } else moveTo(e, p.x, p.y, e.running ? S.run * .9 : S.speed, dt); return;
     case 'pickup': e.running = d > 60; if (d < reach(e) * .8 || moveTo(e, p.x, p.y, d > 60 ? S.run * .9 : S.speed * 1.5, dt)) startCarry(e, e.next === 'water' ? G.waterSpot : [n.x + 6, n.y + 4]); return;
-    case 'guard': face(e, p, dt); if (G.time > e.jobT || d > 200 || p.water > 97) { e.job = 'pickup'; e.next = 'nest'; if (d > 60 || !nearWater(p.x, p.y, 4)) e.job = 'idle'; } return;
+    case 'guard': face(e, p, dt); if (p.drinking && p.water < 97) e.jobT = Math.max(e.jobT, G.time + 4); if (G.time > e.jobT || d > 200 || p.water > 97) { e.job = 'pickup'; e.next = 'nest'; if (d > 60 || !nearWater(p.x, p.y, 4)) e.job = 'idle'; } return;
     case 'fetch': if (!e.fpt) e.job = 'idle'; else if (moveTo(e, e.fpt[0], e.fpt[1], S.speed * 2.4, dt)) { if (!e.jobT) e.jobT = G.time + R(6, 14); if (G.time > e.jobT) { e.job = 'return'; e.carrying = 1; e.fpt = null; e.jobT = 0; } } return;
     case 'return': if (moveTo(e, n.x + 12, n.y - 8, S.speed * 2.2, dt) || Math.hypot(e.x - n.x - 12, e.y - n.y + 8) < 22) { e.carrying = 0; e.job = 'idle'; e.food = Math.min(100, (e.food || 0) + 40); carcass(n.x + 9, n.y + 13, 70, 'thesc').known = 1; toast('Your mother has brought food to the nest.'); say('mother', e, 1); } return;
   }
   if ((p.food < 50 || e.begged) && G.time > (e.fedT || 0) && !nearCarcass(n, 120) && !G.night) return startFetch(e);
   if (d > (G.night ? ROAM_NIGHT : ROAM) && G.time > (e.retrT || 0) && d < 1400) { e.job = 'pickup'; e.next = 'nest'; e.retrT = G.time + 40; if (d < 900) toast(G.night ? 'It is dark. Your mother is coming for you.' : 'You have gone too far. Your mother is coming.'); return; }
   if (e.headT > G.time || e.homeT > G.time) { face(e, p, dt); return; }
-  const hx = n.x + 24, hy = n.y - 12; if (Math.hypot(hx - e.x, hy - e.y) > 10) moveTo(e, hx, hy, S.speed * 1.4, dt); else face(e, p, dt, 1.5);
+  momLife(e, dt, d);
 }
 function startFetch(m) {
   const F = G.F, a0 = G.rng() * 6.28; let pt = null; for (let k = 0; k < 10 && !pt; k++) { const b = a0 + k * .7, x = m.x + Math.cos(b) * 260, y = m.y + Math.sin(b) * 260; if (biomeAt(x, y).pass && !inWater(x, y)) pt = [x, y]; }
@@ -806,10 +865,11 @@ export function verbs() {
     const eater = G.ents.find(o => !o.dead && o.state === 'eat' && o.meal === best && dist(o, best) < 50 && !kin(o)), nm = best.label === 'Your mother' ? 'your mother\'s body' : 'the ' + (rotten(best) ? 'rotten ' : '') + best.label.replace(/ carcass$/, '');
     press(p.eating === best ? 'Stop eating' : (eater ? 'Steal from ' : 'Eat ') + nm, () => { p.eating = p.eating === best ? null : best; if (eater && p.eating) { if (chance(.75)) pack(eater, 'player', 35); } }); if (st === 3 && F.chicks && best.meat > 10) press('Carry meat to your young', () => takeMeat(best), 'carry'); return out;
   }
+  if (nearWater(p.x, p.y, 1) && (!best || kin(best) && !G.play && best.sp !== 'carcass')) { press(p.drinking ? 'Stop drinking' : 'Drink', () => { p.drinking = !p.drinking; }); return out; }
   if (spot) { press('Sniff this', () => { spot.done = 1; play('sniff', 0, 1); G.punch = .3; toast(spot.text); goalAdd('explore'); }); return out; }
   if (best) {
     const e = best, hostile = e.state === 'confront' || e.mood > 1 || e.state === 'fight' && e.target === 'player';
-    if (e.tag === 'mother') { if (p.water < 55 && G.waterSpot) press('Ask to go to water', () => { e.job = 'pickup'; e.next = 'water'; e.headT = 0; }); else if (p.food < 72 && G.time > (e.fedT || 0) && !nearCarcass(nestPos(), 120)) press('Beg for food', () => { e.begged = 1; play('chirp', 0, 1); startFetch(e); }); else if (!F.sibs && (F.goals.play || 0) < 3 && G.time > (e.tiredT || 0)) press('Play with your mother', () => act(2.5, scratch(), () => { e.tiredT = G.time + 25; goalAdd('play'); })); else press('Nuzzle your mother', () => { e.headT = G.time + 3; say('mother', e, .8); if (G.time > (e.nuzT || 0)) { e.nuzT = G.time + 40; p.hp = Math.min(100, p.hp + 8); } }); }
+    if (e.tag === 'mother') { if (p.water < 55 && G.waterSpot && !nearWater(p.x, p.y, 4)) press('Ask to go to water', () => { e.job = 'pickup'; e.next = 'water'; e.headT = 0; }); else if (p.food < 72 && G.time > (e.fedT || 0) && !nearCarcass(nestPos(), 120)) press('Beg for food', () => { e.begged = 1; play('chirp', 0, 1); startFetch(e); }); else if (!F.sibs && (F.goals.play || 0) < 3 && G.time > (e.tiredT || 0)) press('Play with your mother', () => act(2.5, scratch(), () => { e.tiredT = G.time + 25; goalAdd('play'); })); else press('Nuzzle your mother', () => { e.headT = G.time + 3; say('mother', e, .8); if (G.time > (e.nuzT || 0)) { e.nuzT = G.time + 40; p.hp = Math.min(100, p.hp + 8); } }); }
     else if (e.tag === 'sibling') { if (!G.play && e.state !== 'fight') { if (G.time > (e.tiredT || 0)) press('Play fight', () => startPlay(e)); else press('Nuzzle your sibling', () => nuzzle(e)); } else if (G.play) press('Nip', () => attack('bite'), 'bite'); }
     else if (e.tag === 'chick') press('Nuzzle your young', () => { e.headT = G.time + 2; say('chirp', e, .9); });
     else if (e.tag === 'mate') { if (h && atHome && !F.clutch && !F.chicks && G.time > (F.hatchT || 0)) press('Nest with her', layEggs); else if (!h && softGround()) press('Scrape out a nest here', scrape); else press('Nuzzle your mate', () => { e.headT = G.time + 3; say('croon', e, .8); play('croon', 0, .5); }); }
