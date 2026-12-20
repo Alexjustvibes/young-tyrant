@@ -433,6 +433,7 @@ function hitEnt(e, kind, sneaking, tired) {
   if (kind === 'claw') goalAdd('claw');
   if (e.tag === 'female') { e.interest = Math.max(0, e.interest - 60); toast('She will remember that.'); }
   if (e.tag === 'mate') { toast('She snaps back at you.'); e.interest = 60; return; }
+  if (bigRex(e) && stage() === 0) { G.foe = null; if (G.time > (e.swatT || 0)) { e.swatT = G.time + 5; say('growl', e, 1); hurt(Math.min(25, Math.max(0, G.p.hp - 20)), 'a grown tyrannosaur', e); const a = angTo(e, p); G.p.push = { x: Math.cos(a) * 60, y: Math.sin(a) * 60, t: .3 }; toast('He swats you aside like nothing. Leave the grown males alone.'); } e.mood = 0; e.fuse = 0; return; }
   damage(e, n, 'player');
   if (!e.dead && was === 'eat' && e.state !== 'flee') aggro(e, 'player');
 }
@@ -548,11 +549,12 @@ function perceive(e, d, dt) {
     if (d > 230) { if (e.leader && chance(.1)) startStalk(e); } else if (chance(.35)) startConfront(e); return;
   }
   const w = WARY[e.sp]; if (!w) return;
+  if (bigRex(e) && st === 0) { e.fuse = 0; e.mood = 0; return; } // a hatchling is beneath a grown rex's notice
   if (e.tag === 'male' && st >= 1 && !calm && nearMine(e)) return void startConfront(e);
   const young = groupOf(e).some(o => o.calf) ? 1.45 : 1, see = w.see * vis * 1.25, warn = w.warn * e.nerve * young * Math.min(1.3, .45 + vis * .75) + ps * .35, hit = w.hit * young * Math.min(1.2, .5 + vis * .6) + ps * .3 + sizeOf(e) * .2;
   // big enough to eat them: the herd runs, but the ones you corner fight
   if (e.sp === 'edmonto' && ratio > .62 || e.sp === 'pachy' && ratio > 1.7) { if (d < hit) { if (!e.calf) aggro(e, 'player', 7); for (const o of groupOf(e)) if (o !== e) flee(o, p, 7, true); } else { const v = eyes(e, 1); if (spook(e, d, see * v * (calm ? .5 : 1), see * v * .22, dt, 2.2)) { say('honk', e, 1); flee(e, p, R(6, 9)); } } return; }
-  if (e.tag === 'male' && st < 2 && d < see * .8 && !calm && !momNear()) { if (chance(.12)) return void startConfront(e); }
+  if (e.tag === 'male' && st === 1 && !G.play && d < see * .8 && !calm) { if (chance(.12)) return void startConfront(e); }
   if (calm) { if (d < hit * .7 && p.sprint) e.calm = 0; e.mood = 0; return; }
   if (d < hit) { e.fuse += dt * 2.5; e.mood = 2; } else if (d < warn) { const closing = (p.vx * (e.x - p.x) + p.vy * (e.y - p.y)) / Math.max(1, d); const near = clamp(1 - (d - hit) / Math.max(1, warn - hit), 0, 1); e.fuse += dt * (closing > .3 ? .7 + near * 1.1 : closing < -.3 ? -.8 : .25 + near * .6) * (p.sprint ? 1.7 : 1); if (!F.toldWarn) { F.toldWarn = 1; toast('It is warning you. Back off, or be ready to fight.'); } e.fuse = Math.max(0, e.fuse); e.mood = 2; G.quiet = 0; e.alertT = G.time + 3; }
   else { e.mood = d < see ? 1 : 0; if (e.mood) e.alertT = G.time + 1; e.fuse = Math.max(0, e.fuse - dt); }
@@ -876,7 +878,7 @@ function director(dt) {
 export function trouble(kind) {
   const p = G.p, F = G.F, st = F.stage, safe = F.herdT > G.time;
   const at = (d, a) => findSpot(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, landT, 16), up = G.wind + R(-.5, .5), any = G.rng() * 6.28;
-  kind ||= weighted([['stalk', safe ? 0 : [3, 4, 2, .4][st]], ['prowler', safe ? 0 : [.5, 1.6, 2.4, 2][st]], ['stampede', [.8, 1.6, 1.6, 1.4][st]], ['bull', [.7, 1.3, 1.5, 1.6][st]], ['night', G.night && st === 0 ? 3 : 0], ['rival', st >= 2 && !F.hasMate ? 2 : 0], ['pack', st === 3 && F.home && (allTag('chick').length || F.clutch) && !G.raid ? 1 : 0]].filter(o => o[1] > 0));
+  kind ||= weighted([['stalk', safe ? 0 : [3, 4, 2, .4][st]], ['prowler', safe ? 0 : [0, 1.6, 2.4, 2][st]], ['stampede', [.8, 1.6, 1.6, 1.4][st]], ['bull', [.7, 1.3, 1.5, 1.6][st]], ['night', G.night && st === 0 ? 3 : 0], ['rival', st >= 2 && !F.hasMate ? 2 : 0], ['pack', st === 3 && F.home && (allTag('chick').length || F.clutch) && !G.raid ? 1 : 0]].filter(o => o[1] > 0));
   if (kind === 'stalk') { const e = G.ents.filter(o => !o.dead && o.sp === 'raptor' && o.leader && o.state === 'wander' && dist(o, p) > 250 && dist(o, p) < 900)[0]; const s = !e && at(420, up), g = e || s && spawnGroup(st === 0 || st === 1 && chance(.3) ? 'trood' : 'raptor', null, 0, s)[0]; return startStalk(g); }
   if (kind === 'night') { const s = at(120, any); if (s) { const d = ent('didel', s[0], s[1], { scale: R(.9, 1.2) }); aggro(d, 'player', 30); } return; }
   if (kind === 'prowler' || kind === 'rival') { const s = at(330, st < 2 ? up : any), m = s && spawnMale(s, st >= 2 ? { scale: clamp(pScale() * R(.85, 1.12), .6, 1.1) } : {}); if (m) { if (momNear()) { m.calm = G.time + 60; m.tx = p.x; m.ty = p.y; return; } startConfront(m); toast('Heavy footsteps.'); } return; }
