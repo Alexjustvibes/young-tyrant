@@ -17,7 +17,7 @@ export const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 export const lerp = (a, b, k) => a + (b - a) * k;
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 const toast = t => ui.toast(t);
-export function log(t, quiet) { G.chron.push({ day: day(), t }); if (!quiet) toast(t); }
+export function log(t, quiet) { if (!G.chron.some(c => c.t === t)) G.chron.push({ day: day(), t }); if (!quiet) toast(t); } // the same thing twice in a day is told once
 
 /* =============== helpers =============== */
 export const tIdx = (x, y) => clamp(Math.floor(y / T), 0, H - 1) * W + clamp(Math.floor(x / T), 0, W - 1);
@@ -115,7 +115,7 @@ export function newLife(seed) {
   seed >>>= 0; const w = WORLD.make(seed);
   G = { seed, w, ents: [], nextId: 1, F: {}, time: DAY * .3, chron: [], mode: 'play', seen: {}, lastDay: 1, ending: null, stateT: 0, wind: WORLD.mulberry(seed ^ 0x51ed)() * 6.28, rainEnd: 0,
     trail: [], trailT: 0, chapQ: [], timeScale: 1, carry: null, shake: 0, roll: 0, punch: 0, flash: 0, sniffT: -99, noiseT: -99, lastMealT: -99, scents: [], scentT: {}, quiet: 0, heat: 0, heatT: 0, combatT: -99, foe: null, later: [], play: null, raid: null, spots: [], marks: [], hp0: 0, fishT: 0 };
-  G.rng = WORLD.mulberry(seed ^ 0x9e3779b9); G.calmFor = 45; G.nextRain = R(90, 260);
+  G.rng = WORLD.mulberry(seed ^ 0x9e3779b9); G.calmFor = 32; G.nextRain = R(90, 260);
   const n = nestPos(); G.reach = WORLD.reachable(w, w.L.nest);
   G.p = { x: n.x + 2, y: n.y + 1, yaw: G.rng() * 6.28, pitch: -.12, hp: 100, food: 72, water: 84, sta: 100, growth: 2, growTo: 2, cond: {}, winded: false, crouch: false, hidden: false, resting: false, sprint: false, asleep: false, cause: null, eating: null, drinking: false, moving: false, bob: 0, atkT: 0, lunge: 0, sniffing: 0, dodgeT: -9, busy: null, meat: 0 };
   G.F = { stage: 0, chapter: 0, sibs: 1 + (G.rng() * 3 | 0), eggs: chance(.5) ? 1 : 0, bond: 0, goals: {}, claw: 0 };
@@ -867,18 +867,19 @@ function director(dt) {
   const p = G.p, F = G.F, st = F.stage; if (G.carry || G.play) return;
   const tense = G.ents.some(e => !e.dead && threat(e) && dist(e, p) < 300); G.quiet = tense ? 0 : G.quiet + dt * (p.asleep ? .16 : 1);
   if (st >= 2 && findTag('mate') || allTag('chick').length) { raidTick(); if (!G.raid && G.time > (G.raidT || 0) && F.home && !tense) return startRaid(); }
-  if (G.quiet < G.calmFor) return; G.quiet = 0; G.calmFor = R(32, 62) * (st === 0 ? momNear() ? 1.9 : 1.2 : 1) * (G.night ? .8 : 1); trouble();
+  if (G.quiet < G.calmFor) return; G.quiet = 0; G.calmFor = R(26, 50) * (st === 0 ? momNear() ? 1.35 : 1.1 : 1) * (G.night ? .8 : 1); trouble();
 }
 export function trouble(kind) {
   const p = G.p, F = G.F, st = F.stage, safe = F.herdT > G.time;
   const at = (d, a) => findSpot(p.x + Math.cos(a) * d, p.y + Math.sin(a) * d, landT, 16), up = G.wind + R(-.5, .5), any = G.rng() * 6.28;
-  kind ||= weighted([['stalk', safe ? 0 : [3, 4, 2, .4][st]], ['prowler', safe ? 0 : [.5, 1.6, 2.4, 2][st]], ['stampede', [.8, 1.6, 1.6, 1.4][st]], ['bull', [.7, 1.3, 1.5, 1.6][st]], ['night', G.night && st === 0 ? 3 : 0], ['rival', st >= 2 && !F.hasMate ? 2 : 0], ['pack', st === 3 ? 1 : 0]].filter(o => o[1] > 0));
+  kind ||= weighted([['stalk', safe ? 0 : [3, 4, 2, .4][st]], ['prowler', safe ? 0 : [.5, 1.6, 2.4, 2][st]], ['stampede', [.8, 1.6, 1.6, 1.4][st]], ['bull', [.7, 1.3, 1.5, 1.6][st]], ['night', G.night && st === 0 ? 3 : 0], ['rival', st >= 2 && !F.hasMate ? 2 : 0], ['pack', st === 3 && F.home && (allTag('chick').length || F.clutch) && !G.raid ? 1 : 0]].filter(o => o[1] > 0));
   if (kind === 'stalk') { const e = G.ents.filter(o => !o.dead && o.sp === 'raptor' && o.leader && o.state === 'wander' && dist(o, p) > 250 && dist(o, p) < 900)[0]; const s = !e && at(420, up), g = e || s && spawnGroup(st === 0 || st === 1 && chance(.3) ? 'trood' : 'raptor', null, 0, s)[0]; return startStalk(g); }
   if (kind === 'night') { const s = at(120, any); if (s) { const d = ent('didel', s[0], s[1], { scale: R(.9, 1.2) }); aggro(d, 'player', 30); } return; }
   if (kind === 'prowler' || kind === 'rival') { const s = at(330, st < 2 ? up : any), m = s && spawnMale(s, st >= 2 ? { scale: clamp(pScale() * R(.85, 1.12), .6, 1.1) } : {}); if (m) { if (momNear()) { m.calm = G.time + 60; m.tx = p.x; m.ty = p.y; return; } startConfront(m); toast('Heavy footsteps.'); } return; }
   if (kind === 'stampede') { let L = G.ents.find(o => !o.dead && o.sp === 'edmonto' && o.leader && o.state === 'wander' && dist(o, p) > 130 && dist(o, p) < 600); if (!L) { const s = at(380, any); L = s && spawnGroup('edmonto', null, 0, s)[0]; } if (!L) return; const a = angTo(L, p), x = p.x + Math.cos(a) * 320, y = p.y + Math.sin(a) * 320; for (const o of groupOf(L)) { o.state = 'stampede'; o.mood = 0; o.tx = x + R(-40, 40); o.ty = y + R(-40, 40); o.fleeT = G.time + 22; } say('honk', L, 1); toast('The ground is shaking. Get out of the way.'); G.shake = Math.max(G.shake, .4); return; }
   if (kind === 'bull') { const s = at(230, any), sp = weighted([['trike', 3], ['ankylo', 1.5], ['pachy', 2]]), g = s && spawnGroup(sp, null, 0, s); if (g) for (const o of g) { o.tx = p.x; o.ty = p.y; o.wait = 0; o.nerve = R(.7, .95); } return; }
-  if (kind === 'pack') { const s = at(300, up), g = s && spawnGroup('raptor', null, 0, s, 5); if (g && g[0]) { for (const o of g) o.calm = 0; startStalk(g[0]); } }
+  if (kind === 'pack') return startRaid(); // raptors will not face a grown tyrant, but they will come for its young
+  if (false) { const s = at(300, up), g = s && spawnGroup('raptor', null, 0, s, 5); if (g && g[0]) { for (const o of g) o.calm = 0; startStalk(g[0]); } }
 }
 function respawn() { const n = {}; for (const e of G.ents) if (!e.dead && POP[e.sp] && e.leader) n[e.sp] = (n[e.sp] || 0) + 1; for (const [sp, k] of Object.entries(POP)) if ((n[sp] || 0) < k) spawnGroup(sp, G.p, 600); if (allTag('male').length < 3) spawnMale(); if (allTag('female').length < 3 && !G.F.hasMate) spawnFemale();
   // animals the director brought in and you have long left behind

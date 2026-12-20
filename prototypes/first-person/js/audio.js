@@ -56,6 +56,15 @@ export function play(kind, pan = 0, vol = 1, behind = false) {
     case 'hit': tone(o, t, 110, 45, .18, .5 * vol, 'triangle'); noise(o, t, .1, 900, .8, .3 * vol); break;
     case 'hurt': tone(o, t, 900, 500, .18, .15 * vol, 'sawtooth', 1800); break;
     case 'sniff': for (let i = 0; i < 3; i++) noise(o, t + i * .22, .16, 1900, .7, .22 * vol, 'bandpass'); break;
+    case 'grow': for (const [d, f] of [[0, 98], [.16, 147], [.34, 196]]) tone(o, t + d, f, f * 1.01, 1.1, .16 * vol, 'triangle', 900); break;
+    case 'pant': for (let i = 0; i < 4; i++) noise(o, t + i * .36, .22, 900 - (i % 2) * 300, .8, .2 * vol); break;
+    case 'snort': noise(o, t, .22, 420, .8, .5 * vol); noise(o, t + .26, .16, 520, .8, .3 * vol); tone(o, t, 90, 60, .25, .2 * vol, 'sawtooth', 300); break;
+    case 'stamp': tone(o, t, 70, 30, .22, .45 * vol); noise(o, t, .12, 300, 1, .3 * vol, 'lowpass'); break;
+    case 'roar': tone(o, t, 74, 38, 1.7, .6 * vol, 'sawtooth', 320); tone(o, t + .05, 110, 52, 1.4, .3 * vol, 'sawtooth', 480); noise(o, t, 1.5, 260, .8, .4 * vol, 'lowpass'); break;
+    case 'croon': tone(o, t, 88, 122, .7, .4 * vol, 'sine'); tone(o, t + .75, 122, 78, 1.1, .4 * vol, 'sine'); tone(o, t, 176, 244, .7, .05 * vol, 'triangle', 500); break;
+    case 'cry': tone(o, t, 900, 1500, .16, .22 * vol, 'triangle'); tone(o, t + .16, 1500, 700, .3, .22 * vol, 'sawtooth', 2200); break;
+    case 'crunch': for (let i = 0; i < 3; i++) noise(o, t + i * .04, .05, 1500 + r() * 1500, 1.5, .4 * vol); tone(o, t, 120, 45, .2, .4 * vol, 'triangle'); break;
+    case 'hiss': noise(o, t, .7, 3800, .7, .35 * vol, 'highpass'); tone(o, t, 420, 260, .4, .08 * vol, 'sawtooth', 1200); break;
     case 'heart': for (const [d, v] of [[0, .5], [.17, .3]]) tone(o, t + d, 62, 32, .2, v * vol); break;
   }
 }

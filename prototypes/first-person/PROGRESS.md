@@ -1,6 +1,6 @@
-# Round 4: where this stands (saved 2026-12-19, work paused part-way through testing)
+# Round 4: where this stands
 
-This folder is the NEW version. `first-person` is still the previous version, and `first-person-choice-boxes` is a spare copy of it.
+This is the current version. The round 3 version, with choice boxes, is kept in `../first-person-choice-boxes`.
 
 ## Built
 - rules.js (numbers), sim.js (the living world), view.js (3D), hatch.js (egg), main.js (screen, map, controls). events.js, scenes.js and stage.js are gone.
@@ -12,11 +12,16 @@ This folder is the NEW version. `first-person` is still the previous version, an
 - Stalking and killing an Edmontosaurus, feeding the young, marking ground, a last defence, the ending, Keep living, death and rebirth. Some steps were set up or fast-forwarded by the test, not played from start to finish.
 - tools/hunt.mjs: sneaking feeds you at every stage, running at prey mostly gets you killed.
 
-## Not done
-- A long unattended run in the living world (errors, frame rate) had started; no result was seen.
-- Not checked: a physical controller, sound by ear, small or phone screens, that claw hits count toward the juvenile goal (a test showed 0, but the raptor had fled).
-- BRIEF.md has no Round 4 notes yet.
-- Then: copy this folder's files over `first-person`, update the private artifact (add rules, sim, view, hatch; remove events, scenes, stage), restart the game.
+## Checked since (2026-12-20)
+- Unattended play at all four stages in the browser: no errors, frame rate 54 or above at 1280x720.
+- Claw hits count toward the juvenile goal; walking close past a herd makes it warn, then charge.
+- Exhausted shows after about seven seconds of sprinting.
+- Map, conditions panel and a fight fit at 1024x600; the title fits a phone.
+- Fixes: shorter calm gaps for the baby, raptor packs only come for an adult's young, no repeated lines in the life story.
+
+## Not checked
+- A physical PS5 controller, sound by ear, frame rate on the player's own laptop.
+- A whole life played from hatching to the ending in one go.
 
 ## What round 4 asked for
 1. **Stages.** Baby: help and food calls, bite only. Juvenile: learns the claw by playing with siblings; help comes only if a sibling is near; no food call. Subadult: tail attack; the calls become Threaten and Attract mate; sniff finds females; rival males compete. Adult: prey is harder to find, hunger drains slower, you move slower.

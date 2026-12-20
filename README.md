@@ -4,9 +4,8 @@ A story-driven dinosaur survival game with no dialogue. You are the dinosaur: a 
 
 | Folder | What it is |
 |---|---|
-| `prototypes/first-person-next` | **The newest version**, still being tested. Read its `PROGRESS.md` first. |
-| `prototypes/first-person` | The last finished version |
-| `prototypes/first-person-choice-boxes` | Spare copy of the last finished version |
+| `prototypes/first-person` | **The current version.** Read its `PROGRESS.md` first. |
+| `prototypes/first-person-choice-boxes` | The round 3 version, with choice boxes |
 | `prototypes/open-world`, `prototypes/young-rex` | Earlier experiments |
 
 To play: run `play.command` in a version's folder (on a Mac, double-click it), then open http://localhost:8794/. It needs internet for the 3D library.
