@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Young tyrant</title>
+<meta name="claude:search" content="An open-world 2D survival story game prototype where you live as a young Tyrannosaurus rex on a procedurally generated Late Cretaceous floodplain. You roam freely, hunt, hide in ferns, drink, grow from hatchling to adult, and meet herds, raptor packs, crocodilians, a rival and a scarred old tyrannosaur; encounters, places and the state of your body trigger wordless timed instinct choices that shape each life. Top-down painted landscape with a day-night cycle, minimap and a life story at the end, in the spirit of dinosaur survival games and episodic narrative adventures.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Alegreya:wght@700&family=Alegreya+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--ink:#f1e9d4;--muted:#b8b29c;--panel:rgba(14,22,18,.82);--line:rgba(241,233,212,.16);--accent:#e3583c;--ok:#9fc27a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%;margin:0;overflow:hidden;background:#0b1210;color:var(--ink);font:16px/1.5 "Alegreya Sans",system-ui,sans-serif}
+canvas#cv{position:fixed;inset:0;display:block;touch-action:none}
+button{font:inherit;color:var(--ink);cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+#hud{position:fixed;inset:0;pointer-events:none}
+#stats{position:absolute;left:max(12px,env(safe-area-inset-left));top:max(12px,env(safe-area-inset-top));width:min(250px,46vw);padding:10px 12px;pointer-events:auto}
+#stats .top{display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--muted);margin-bottom:6px}
+#stats .top b{color:var(--ink);font:700 18px/1.1 Alegreya,serif}
+.row{display:grid;grid-template-columns:62px minmax(0,1fr);align-items:center;gap:8px;font-size:13px;color:var(--muted);margin:3px 0}
+.meter{height:8px;border-radius:4px;background:rgba(241,233,212,.12);overflow:hidden}
+.meter i{display:block;height:100%;border-radius:4px;transition:width .2s}
+.low{animation:low 1s infinite}@keyframes low{50%{background:rgba(227,88,60,.45)}}
+#bHp{background:#d0563e}#bFood{background:#c99a52}#bWater{background:#5aa3b0}#bSta{background:#a9b77a}#bGrow{background:var(--ink)}
+#chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+#chips span{font-size:13px;padding:1px 8px;border-radius:20px;background:rgba(241,233,212,.1)}
+#chips .bad{background:rgba(227,88,60,.3)}#chips .ok{background:rgba(159,194,122,.28)}
+#kin{font-size:13px;color:var(--muted);margin-top:6px}
+#mini{position:absolute;right:max(12px,env(safe-area-inset-right));top:max(12px,env(safe-area-inset-top));border-radius:10px;border:1px solid var(--line);pointer-events:auto;cursor:pointer}
+#mini.big{right:50%;top:50%;transform:translate(50%,-50%);z-index:5}
+#toasts{position:absolute;left:50%;top:14px;transform:translateX(-50%);display:grid;gap:6px;justify-items:center;width:min(520px,90vw)}
+#toasts div{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:4px 14px;font-size:15px;text-align:center}
+#prompt{position:absolute;left:50%;bottom:max(84px,calc(env(safe-area-inset-bottom) + 84px));transform:translateX(-50%);padding:8px 16px;font-size:17px;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}
+#prompt kbd,.keys kbd{font:700 13px "Alegreya Sans",sans-serif;border:1px solid var(--line);border-radius:5px;padding:1px 7px;margin-right:6px;background:rgba(241,233,212,.08)}
+#touch{position:absolute;left:0;right:0;bottom:max(12px,env(safe-area-inset-bottom));display:flex;justify-content:center;gap:8px;pointer-events:auto;padding:0 12px;flex-wrap:wrap}
+#touch button{min-width:64px;min-height:48px;padding:6px 12px;border-radius:12px;background:var(--panel);border:1px solid var(--line);font-size:15px}
+#touch button.on{background:rgba(159,194,122,.35)}
+#nums{position:absolute;left:12px;bottom:72px;font:12px/1.4 ui-monospace,monospace;color:var(--muted);white-space:pre-wrap;max-width:70vw;pointer-events:none}
+.overlay{position:fixed;inset:0;display:grid;place-items:center;padding:16px;z-index:10}
+.overlay[hidden]{display:none}
+.card{width:min(600px,100%);max-height:calc(100vh - 32px);overflow:auto;padding:22px 24px}
+h1{font:700 clamp(40px,7vw,60px)/1.02 Alegreya,serif;margin:0 0 6px}
+h2{font:700 clamp(28px,5vw,38px)/1.05 Alegreya,serif;margin:0 0 10px}
+p{margin:0 0 10px}
+.sub{color:var(--muted)}
+#event{background:linear-gradient(transparent 30%,rgba(5,8,7,.55))}
+#event .card{align-self:end;margin-bottom:max(12px,env(safe-area-inset-bottom))}
+#evHead{font-size:14px;color:var(--muted);margin-bottom:8px}
+#evText p{font-size:17px}
+#evNote{color:#f2a690;font-style:italic;display:flex;gap:10px;align-items:baseline}
+#evNote::before{content:"";flex:none;width:8px;height:8px;background:var(--accent);transform:rotate(45deg)}
+#evNote[hidden]{display:none}
+#evChoices{display:grid;gap:8px;margin-top:14px}
+#evChoices button{text-align:left;background:rgba(241,233,212,.07);border:1px solid var(--line);border-radius:10px;padding:10px 14px;min-height:48px}
+#evChoices button:hover:not([disabled]){background:rgba(241,233,212,.14)}
+#evChoices button[disabled]{opacity:.45;cursor:default}
+#evChoices b{display:block;font-size:17px}
+#evChoices small{color:var(--muted);font-size:14px}
+#evChoices kbd{float:right;font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:0 6px;margin-left:8px}
+.go{background:var(--accent)!important;border-color:var(--accent)!important;color:#fff;font-weight:700;text-align:center!important;border-radius:10px;padding:10px 22px;min-height:48px;border:0}
+#evTimer{height:6px;border-radius:3px;background:rgba(241,233,212,.14);overflow:hidden;margin-top:12px}
+#evBar{height:100%;background:var(--accent);transform-origin:left}
+#title{background:linear-gradient(90deg,rgba(8,12,10,.92),rgba(8,12,10,.55) 60%,rgba(8,12,10,.2));place-items:center start;padding-left:max(16px,6vw)}
+#title .card{background:none;border:0;backdrop-filter:none;width:min(560px,100%)}
+.keys{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;font-size:15px;color:var(--muted);margin:16px 0}
+.seedrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:16px}
+input{font:16px "Alegreya Sans",sans-serif;color:var(--ink);background:rgba(241,233,212,.08);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-height:48px;flex:1 1 200px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin:14px 0}
+.stats small{display:block;color:var(--muted);font-size:13px}.stats b{font:700 22px/1.1 Alegreya,serif}
+ol.log{list-style:none;padding:0;margin:0;display:grid;gap:6px;font-size:15px}
+ol.log span{color:var(--muted);display:inline-block;min-width:52px}
+.quiet{background:rgba(241,233,212,.08);border:1px solid var(--line);border-radius:10px;padding:10px 18px;min-height:48px}
+#snd{position:absolute;right:max(12px,env(safe-area-inset-right));bottom:max(12px,env(safe-area-inset-bottom));pointer-events:auto;background:none;border:0;color:var(--muted);text-decoration:underline;font-size:14px}
+@media (max-width:600px){#stats{width:58vw;padding:8px 10px}.row{grid-template-columns:50px minmax(0,1fr)}#prompt{font-size:15px;bottom:max(76px,calc(env(safe-area-inset-bottom) + 76px))}#snd{display:none}#toasts{top:auto;bottom:max(128px,calc(env(safe-area-inset-bottom) + 128px))}#touch{flex-wrap:nowrap;gap:6px;padding:0 8px}#touch button{min-width:0;flex:1 1 0;padding:6px 4px;font-size:14px}}
+@media (prefers-reduced-motion:reduce){.low{animation:none}.meter i{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="cv" aria-label="The world"></canvas>
+
+<div id="hud" hidden>
+  <div id="stats" class="panel">
+    <div class="top"><b id="stageName">Hatchling</b><span id="clock">Day 1</span></div>
+    <div class="row">Health<div class="meter"><i id="bHp"></i></div></div>
+    <div class="row">Hunger<div class="meter"><i id="bFood"></i></div></div>
+    <div class="row">Thirst<div class="meter"><i id="bWater"></i></div></div>
+    <div class="row">Stamina<div class="meter"><i id="bSta"></i></div></div>
+    <div class="row">Growth<div class="meter"><i id="bGrow"></i></div></div>
+    <div id="chips"></div>
+    <div id="kin"></div>
+  </div>
+  <canvas id="mini" title="Map (M)"></canvas>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="prompt" class="panel" hidden><kbd>E</kbd><span id="promptText"></span></div>
+  <div id="touch">
+    <button id="tInteract">Interact</button><button id="tHide">Hide</button><button id="tRun">Run</button><button id="tMap">Map</button><button id="tJournal">Journal</button>
+  </div>
+  <pre id="nums" hidden></pre>
+  <button id="snd">Sound on</button>
+</div>
+
+<div id="title" class="overlay">
+  <div class="card panel">
+    <h1>Young tyrant</h1>
+    <p class="sub">A life on the Hell Creek floodplain, 66 million years ago</p>
+    <p>You are a newly hatched tyrannosaur. The land is yours to walk, but almost everything in it is bigger than you, for now.</p>
+    <p>Go where you like. What you meet, where you go and the state of your body raise wordless choices, and each one changes your story. Every world is different.</p>
+    <div class="keys">
+      <span><kbd>WASD</kbd></span><span>Walk, or click and drag to move</span>
+      <span><kbd>Shift</kbd></span><span>Run (uses stamina)</span>
+      <span><kbd>C</kbd></span><span>Crouch. In ferns, forest or swamp you are hidden</span>
+      <span><kbd>E</kbd></span><span>Approach, eat, drink</span>
+      <span><kbd>M</kbd> <kbd>J</kbd></span><span>Map, and the story of this life</span>
+    </div>
+    <div class="seedrow"><input id="seedIn" aria-label="World seed" placeholder="World seed"><button id="begin" class="go">Hatch</button></div>
+    <p class="sub" style="margin-top:10px;font-size:14px">Leave the seed blank to play the world behind this screen, or type any word or number for another. Prototype: one species so far.</p>
+  </div>
+</div>
+
+<div id="event" class="overlay" hidden>
+  <div class="card panel" role="dialog" aria-labelledby="evHead">
+    <div id="evHead"></div>
+    <div id="evText"></div>
+    <p id="evNote" hidden></p>
+    <div id="evTimer" hidden><div id="evBar"></div></div>
+    <div id="evChoices"></div>
+  </div>
+</div>
+
+<div id="journal" class="overlay" hidden>
+  <div class="card panel">
+    <h2>This life so far</h2>
+    <ol class="log" id="jLog"></ol>
+    <p style="margin-top:16px"><button id="jClose" class="quiet">Back to the world</button></p>
+  </div>
+</div>
+
+<div id="end" class="overlay" hidden>
+  <div class="card panel">
+    <h2 id="endTitle"></h2>
+    <p id="endCause"></p>
+    <div class="stats" id="endStats"></div>
+    <p class="sub">The story of this life</p>
+    <ol class="log" id="endLog"></ol>
+    <p class="sub" style="margin-top:14px">World seed <b id="endSeed"></b></p>
+    <div class="seedrow"><button id="again" class="go">Hatch in a new world</button><button id="same" class="quiet">Same world again</button></div>
+  </div>
+</div>
+
+<script src="js/world.js"></script>
+<script src="js/species.js"></script>
+<script src="js/events.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>
