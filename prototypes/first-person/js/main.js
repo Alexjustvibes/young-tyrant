@@ -25,6 +25,7 @@ Object.assign(ui, {
   toast, burst: V.burst, ripple: V.ripple, drop: V.dropView, built: V.buildPlaces, scent: V.showScent, reveal, cue,
   fx: k => { if (!reduced || k === 'jaws') flashEl($(fxEl[k])); },
   hitDir: e => { const el = $('hitdir'); el.style.transform = `translate(-50%,-50%) rotate(${relAngle(e)}rad)`; flashEl(el); },
+  rumble: (a, b, ms) => rumble(a, b, ms),
   tell: e => { const el = $('tell'); el.style.transform = `translate(-50%,-50%) rotate(${relAngle(e)}rad)`; flashEl(el); rumble(.15, .35, 120); if (S.inFight() && !G.F.toldDodge) { G.F.toldDodge = 1; toast(`Move and press ${keyName('dodge')} to dodge a blow.`); } },
   vomit: () => { play('splash', 0, .5); G.roll = .12; V.burst(G.p.x + Math.cos(G.p.yaw) * 4, G.p.y + Math.sin(G.p.yaw) * 4, .1, { n: 14, color: '#8a8a3a', spread: .8, up: .5, size: .04 }); },
   end: endLife, keyName: a => keyName(a),

@@ -409,6 +409,7 @@ export function attack(kind) {
   if (kind === 'bite') { p.lunge = .16; G.punch = 1; ui.fx('jaws'); play('bite', 0, .8); }
   if (kind === 'claw') { ui.fx('claws'); play('whoosh', 0, .7); }
   if (kind === 'tail') { G.roll = .16 * (chance(.5) ? -1 : 1); play('whoosh', 0, 1, true); G.shake = Math.max(G.shake, .25); ui.burst(p.x - Math.cos(p.yaw) * pSize() * .5, p.y - Math.sin(p.yaw) * pSize() * .5, .2, { n: 12, color: '#8a7a5a', spread: 2, up: 1, size: .09 }); }
+  if (G.play && kind === 'bite') { const s = G.play.s, d = dist(s, p); if (d < contact(s, p) + 16 + pSize() * .3 && Math.abs(relAngle(s)) < 1.1) return void hitEnt(s, kind, sneaking, tired); if (!G.play.told) { G.play.told = 1; toast('Missed. Get close, and nip when it crouches.'); } return; }
   const hits = [];
   for (const e of G.ents) {
     if (e.dead || e.sp === 'carcass' || e.hidden) continue; const d = dist(e, p); if (d > reach(e) * A.reach + (kind === 'bite' ? pSize() * .3 : 0)) continue;
@@ -455,12 +456,14 @@ function learnClaw() { if (G.F.claw) return; G.F.claw = 1; toast(`You have learn
 /* =============== play fights =============== */
 function startPlay(s) {
   if (G.play) return; G.play = { s, n: 0, t: 0, got: 0 }; s.job = 'play'; s.nip = null; s.nipT = G.time + 1.6; say('chirp', s, 1);
-  toast(stage() === 1 && !G.F.claw ? 'It hooks at you with its claws. Nip it three times.' : `Play fight: nip it three times (${ui.keyName('bite')}).`);
+  toast(stage() === 1 && !G.F.claw ? `It hooks at you with its claws. Nip it three times (${ui.keyName('bite')}) to learn how.` : `Play fight: nip it three times (${ui.keyName('bite')}) to win.`);
 }
 function playHit() {
-  const g = G.play, s = g.s; g.n++; say('chirp', s, 1); play('hit', 0, .3); ui.burst(s.x, s.y, .2, { n: 6, color: '#8a7a5a', spread: .8, up: .8, size: .04 }); const a = angTo(G.p, s); if (canWalk(s, s.x + Math.cos(a) * 9, s.y + Math.sin(a) * 9)) { s.x += Math.cos(a) * 9; s.y += Math.sin(a) * 9; } s.nip = null; s.nipT = G.time + R(.8, 1.6);
-  if (g.n < 3) return; endPlay(); G.F.bond++; s.tiredT = G.time + 28; if (stage() === 0) goalAdd('play'); else if (!G.F.claw) learnClaw(); else toast('You win this one.');
+  const g = G.play, s = g.s; g.n++; say('chirp', s, 1); play('hit', 0, .3); ui.burst(s.x, s.y, .2, { n: 6, color: '#8a7a5a', spread: .8, up: .8, size: .04 }); const a = angTo(G.p, s); if (canWalk(s, s.x + Math.cos(a) * 5, s.y + Math.sin(a) * 5)) { s.x += Math.cos(a) * 5; s.y += Math.sin(a) * 5; } s.nip = null; s.nipT = G.time + R(.8, 1.6); G.shake = Math.max(G.shake, .12);
+  if (g.n < 3) return void toast(`Nip ${g.n} of 3`); endPlay(); G.F.bond++; s.tiredT = G.time + 28; s.headT = G.time + 2.5; toast('You won the play fight.'); if (stage() === 0) goalAdd('play'); else if (!G.F.claw) learnClaw();
 }
+function nuzzle(e) { const p = G.p; say('chirp', e, .9); play('croon', 0, .3); e.headT = e.cuddle = G.time + 3; G.punch = .25; rumbleSoft(); if (G.time > (e.nuzT || 0)) { e.nuzT = G.time + 40; p.hp = Math.min(100, p.hp + 5); G.F.bond = (G.F.bond || 0) + 1; } toast(chance(.5) ? 'Your sibling leans its head against yours.' : 'Your sibling presses in close and chirps.'); }
+const rumbleSoft = () => ui.rumble && ui.rumble(.15, .3, 120);
 function endPlay() { if (!G.play) return; G.play.s.job = 'idle'; G.play.s.nip = null; G.play = null; }
 function thinkPlay(e, dt) {
   const g = G.play, p = G.p, d = dist(e, p); if (!g || g.s !== e) { e.job = 'idle'; return; } g.t += dt;
@@ -641,7 +644,7 @@ function thinkSib(e, dt, d) {
   if (e.job === 'play') return thinkPlay(e, dt); if (e.job === 'eat') return kinEat(e, dt);
   if (e.job === 'come') { if (d < 16 + pSize()) e.job = 'idle'; else { e.running = true; moveTo(e, p.x, p.y, 26 + p.growth * .12, dt); } return; }
   if (p.eating && e.food < HUNGRY && dist(e, p.eating) < 90) { e.job = 'eat'; e.meal = p.eating; return; }
-  if (e.headT > G.time) { face(e, p, dt); return; }
+  if (e.headT > G.time) { if (e.cuddle > G.time && dist(e, p) > contact(e, p) + 3) { e.running = false; moveTo(e, p.x, p.y, 9 + p.growth * .1, dt); } else face(e, p, dt); return; }
   if (p.asleep) { follow(e, dt, d, 9 + e.slot * 3, e.slot % 2 ? 1 : -1); return; }
   // juveniles drift apart: a little further off each day
   if (F.stage === 1 && F.claw && G.time > (G.sibRoamT || 0)) {
@@ -791,8 +794,9 @@ function sleep() { const p = G.p; p.asleep = true; G.timeScale = 8; p.crouch = f
 const nameOf = e => e.tag === 'mother' ? 'your mother' : e.tag === 'sibling' ? 'your sibling' : e.tag === 'mate' ? 'your mate' : e.tag === 'chick' ? 'your young' : e.tag === 'male' ? 'the male' : e.tag === 'female' ? 'the female' : 'the ' + SPECIES[e.sp].name;
 export function verbs() {
   const p = G.p, F = G.F, out = [], st = F.stage; if (G.carry || p.asleep || p.busy) return out; const press = (label, act, k = 'interact') => out.push({ k, label, act });
-  let best = null, bs = 1e9; // what you are looking at, with a longer arm for things that are sizing you up
-  for (const e of G.ents) { if (e.dead || e.hidden) continue; const hostile = e.state === 'confront' || e.mood > 1 || e.state === 'fight' && e.target === 'player', d = dist(e, p), r = reach(e) * (e.sp !== 'carcass' && sizeOf(e) < 6 ? 1.4 : 1) + (hostile ? 55 : WARY[e.sp] && !kin(e) ? 16 : 0); if (d > r) continue; const a = Math.abs(relAngle(e)); if (a > .8 && d > 8) continue; const s = d + a * 26 - (hostile ? 20 : 0); if (s < bs) { bs = s; best = e; } }
+  let best = null, bs = 1e9, keep = 1e9; // what you are looking at, with a longer arm for things that are sizing you up
+  for (const e of G.ents) { if (e.dead || e.hidden) continue; const hostile = e.state === 'confront' || e.mood > 1 || e.state === 'fight' && e.target === 'player', d = dist(e, p), r = reach(e) * (e.sp !== 'carcass' && sizeOf(e) < 6 ? 1.4 : 1) + (hostile ? 55 : WARY[e.sp] && !kin(e) ? 16 : 0); if (d > r) continue; const a = Math.abs(relAngle(e)); if (a > .8 && d > 8) continue; const s = d + a * 26 - (hostile ? 20 : 0); if (e === G.lookE) keep = s; if (s < bs) { bs = s; best = e; } }
+  if (keep < bs + 18) best = G.lookE; G.lookE = best; // stay on the same animal unless another is clearly nearer the middle of your view
   const spot = st === 0 && G.spots.find(s => !s.done && dist(s, p) < 15), mark = st === 3 && G.marks.find(s => !s.done && dist(s, p) < 34), h = F.home, atHome = h && Math.hypot(h.x - p.x, h.y - p.y) < 48;
   const young = p.meat && allTag('chick').find(c => dist(c, p) < 48);
   if (p.meat) { if (atHome || young) press('Feed your young', () => { const m = p.meat, sp = p.meatSp, at = young || h; p.meat = 0; carcass(at.x + 6, at.y + 10, m, sp).known = 1; play('bite', 0, .6); if (F.chicks) goalAdd('feed'); }); else press('Put the meat down', dropMeat); return out; }
@@ -804,7 +808,7 @@ export function verbs() {
   if (best) {
     const e = best, hostile = e.state === 'confront' || e.mood > 1 || e.state === 'fight' && e.target === 'player';
     if (e.tag === 'mother') { if (p.water < 55 && G.waterSpot) press('Ask to go to water', () => { e.job = 'pickup'; e.next = 'water'; e.headT = 0; }); else if (p.food < 72 && G.time > (e.fedT || 0) && !nearCarcass(nestPos(), 120)) press('Beg for food', () => { e.begged = 1; play('chirp', 0, 1); startFetch(e); }); else if (!F.sibs && (F.goals.play || 0) < 3 && G.time > (e.tiredT || 0)) press('Play with your mother', () => act(2.5, scratch(), () => { e.tiredT = G.time + 25; goalAdd('play'); })); else press('Nuzzle your mother', () => { e.headT = G.time + 3; say('mother', e, .8); if (G.time > (e.nuzT || 0)) { e.nuzT = G.time + 40; p.hp = Math.min(100, p.hp + 8); } }); }
-    else if (e.tag === 'sibling') { if (!G.play && e.state !== 'fight') { if (G.time > (e.tiredT || 0)) press('Play fight', () => startPlay(e)); else press('Nuzzle your sibling', () => { say('chirp', e, .8); e.headT = G.time + 2; }); } else if (G.play) press('Nip', () => attack('bite'), 'bite'); }
+    else if (e.tag === 'sibling') { if (!G.play && e.state !== 'fight') { if (G.time > (e.tiredT || 0)) press('Play fight', () => startPlay(e)); else press('Nuzzle your sibling', () => nuzzle(e)); } else if (G.play) press('Nip', () => attack('bite'), 'bite'); }
     else if (e.tag === 'chick') press('Nuzzle your young', () => { e.headT = G.time + 2; say('chirp', e, .9); });
     else if (e.tag === 'mate') { if (h && atHome && !F.clutch && !F.chicks && G.time > (F.hatchT || 0)) press('Nest with her', layEggs); else if (!h && softGround()) press('Scrape out a nest here', scrape); else press('Nuzzle your mate', () => { e.headT = G.time + 3; say('croon', e, .8); play('croon', 0, .5); }); }
     else if (e.tag === 'female' && st >= 2 && !hostile) { press('Nuzzle her', () => { if (e.interest > 40) woo(e, 20); else { say('growl', e, .8); e.interest = Math.max(0, e.interest - 4); toast('Too soon. Call to her first.'); e.headT = G.time + 2; } }); }
