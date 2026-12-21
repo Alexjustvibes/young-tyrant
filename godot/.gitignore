@@ -1,2 +1,4 @@
 # Godot rebuilds this on its own
 .godot/
+# exported builds
+build/
