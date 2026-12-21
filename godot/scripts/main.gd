@@ -3,6 +3,8 @@ extends Node3D
 ## hud.gd what is drawn over it, audio.gd what you hear. This file connects them to you. Ported from main.js.
 
 const LOOK := [["Slow", 1.5], ["Normal", 2.4], ["Fast", 3.4], ["Very fast", 4.6]]   # turn rate in radians a second at full stick
+const VOL_STEPS := [100, 75, 50, 25, 0]
+const QUALITY_NAMES := ["Balanced", "High", "Ultra"]
 ## every action has a key and a PlayStation button; prompts follow whichever was used last
 const KEY := {
 	interact = ["E", "Cross"], crouch = ["C", "Circle"], dodge = ["Space", "Circle"], sniff = ["Q", "Square"], call = ["V", "Triangle"],
@@ -16,6 +18,9 @@ var hud: Hud
 var sfx: Sfx
 var reduced := false
 var sound_off := false
+var master_vol := 100
+var amb_vol := 100
+var quality := 1
 var look_speed := 1
 var invert := false
 var paused_from := "play"
@@ -23,6 +28,7 @@ var prompts: Array[Dictionary] = []
 var hud_t := 0.0
 var stop := 0.0
 var hit_seen := 0.0
+var atk_seen := 0.0
 var flash_seen := 0.0
 var fight_t := -9.0
 var circle_t := 0.0
@@ -42,7 +48,7 @@ class Hooks extends SimUI:
 	func toast(t: String) -> void: g.hud.toast(t)
 	func play(kind: String, pan: float = 0.0, vol: float = 1.0, behind: bool = false) -> void: g.sfx.play(kind, pan, vol, behind)
 	func fx(kind: String) -> void:
-		if not g.reduced or kind == "jaws": g.hud.fx(kind)
+		g.hud.fx(kind)
 	func burst(x: float, y: float, h: float, o: Dictionary = {}) -> void: g.view.burst(x, y, h, o)
 	func ripple(x: float, y: float, r: float) -> void: g.view.ripple(x, y, r)
 	func hit_dir(e: Object) -> void: g.hud.hit_dir(g.sim.rel_angle(e))
@@ -64,6 +70,8 @@ class Hooks extends SimUI:
 	func built() -> void: g.view.build_places()
 	func new_life() -> void: g.on_new_life()
 	func rumble(strong: float, weak: float, ms: int) -> void: g.rumble(strong, weak, ms)
+	func cue(e: Object, vol: float) -> void: g.hud.cue_dir(g.sim.rel_angle(e), clampf(vol, 0.25, 1.0))
+	func goal_progress(_id: String, label: String, n: int, need: int, done: bool) -> void: g.hud.show_goal_progress(label, n, need, done)
 	func key_name(action: String) -> String: return g.key_name(action)
 
 func _ready() -> void:
@@ -81,8 +89,7 @@ func _ready() -> void:
 	hud.sim = sim
 	add_child(hud)
 	hud.setup(self)
-	hud.set_options(sound_off, LOOK[look_speed][0], invert)
-	sfx.set_muted(sound_off)
+	_apply_opts()
 	get_viewport().size_changed.connect(_on_resize)
 	_loading(_to_title)
 
@@ -109,9 +116,14 @@ func _to_title() -> void:
 
 func on_new_life() -> void:
 	fight_t = -9
+	hit_seen = 0.0
+	atk_seen = 0.0
+	flash_seen = 0.0
+	stop = 0.0
 	hud.clear_toasts()
 	hud.init_map()
 	view.build_scene()
+	view.set_quality(quality)
 	_hide_overlays()
 	hud.build_keys(false, pad_on)
 
@@ -153,18 +165,52 @@ func _load_opts() -> void:
 		look_speed = clampi(int(cf.get_value("pad", "speed", 1)), 0, LOOK.size() - 1)
 		invert = bool(cf.get_value("pad", "invert", false))
 		sound_off = bool(cf.get_value("sound", "off", false))
+		master_vol = clampi(int(cf.get_value("sound", "master", 100)), 0, 100)
+		amb_vol = clampi(int(cf.get_value("sound", "ambience", 100)), 0, 100)
+		reduced = bool(cf.get_value("access", "reduced", false))
+		quality = clampi(int(cf.get_value("video", "quality", 1)), 0, QUALITY_NAMES.size() - 1)
+
+func _apply_opts() -> void:
+	if sfx:
+		sfx.set_muted(sound_off)
+		sfx.set_master_vol(master_vol / 100.0)
+		sfx.set_ambience_vol(amb_vol / 100.0)
+	if view:
+		view.reduced = reduced
+		view.set_quality(quality)
+	if hud:
+		hud.set_options(sound_off, LOOK[look_speed][0], invert)
+		hud.set_extra_options(master_vol, amb_vol, reduced, QUALITY_NAMES[quality])
 
 func _save_opts() -> void:
 	var cf := ConfigFile.new()
 	cf.set_value("pad", "speed", look_speed)
 	cf.set_value("pad", "invert", invert)
 	cf.set_value("sound", "off", sound_off)
+	cf.set_value("sound", "master", master_vol)
+	cf.set_value("sound", "ambience", amb_vol)
+	cf.set_value("access", "reduced", reduced)
+	cf.set_value("video", "quality", quality)
 	cf.save("user://options.cfg")
-	hud.set_options(sound_off, LOOK[look_speed][0], invert)
+	_apply_opts()
 
 func toggle_sound() -> void:
 	sound_off = not sound_off
-	sfx.set_muted(sound_off)
+	_save_opts()
+func cycle_master_vol() -> void:
+	var idx := VOL_STEPS.find(master_vol)
+	master_vol = VOL_STEPS[(idx + 1) % VOL_STEPS.size()]
+	if master_vol > 0 and sound_off: sound_off = false
+	_save_opts()
+func cycle_amb_vol() -> void:
+	var idx := VOL_STEPS.find(amb_vol)
+	amb_vol = VOL_STEPS[(idx + 1) % VOL_STEPS.size()]
+	_save_opts()
+func toggle_reduced() -> void:
+	reduced = not reduced
+	_save_opts()
+func cycle_quality() -> void:
+	quality = (quality + 1) % QUALITY_NAMES.size()
 	_save_opts()
 func cycle_look() -> void:
 	look_speed = (look_speed + 1) % LOOK.size()
@@ -172,6 +218,8 @@ func cycle_look() -> void:
 func toggle_invert() -> void:
 	invert = not invert
 	_save_opts()
+func ui_sfx(kind: String) -> void:
+	if sfx: sfx.play_ui("ui_" + kind)
 
 # ---------------- feel ----------------
 func rumble(strong: float, weak: float, ms: int) -> void:
@@ -192,6 +240,7 @@ func hatch_push() -> void:
 	sim.hatch.n += 1
 	sim.shake = .12
 	sim.punch = .3
+	view.add_trauma(.28)
 	rumble(.3, .5, 110)
 	if view.push_egg():
 		sim.hatch = null
@@ -271,11 +320,22 @@ func _process(delta: float) -> void:
 			for i in maxi(1, sim.time_scale):
 				if sim.mode != "play": break
 				sim.tick(dt)
+		if sim.last_atk_t > 0.0 and sim.last_atk_t != atk_seen:
+			atk_seen = sim.last_atk_t
+			view.trigger_attack(sim.last_atk_kind)
+			if sim.last_atk_kind == "tail": hud.fx("tail")
 		if sim.last_hit and sim.last_hit != hit_seen:
 			hit_seen = sim.last_hit
-			if not reduced: stop = .045
-			rumble(.25, .6, 90)
-		if sim.flash > flash_seen + .01: rumble(clampf(sim.flash, .4, 1), .5, int(160 + sim.flash * 160))
+			var tier := sim.hit_tier
+			if not reduced:
+				stop = 0.095 if tier >= 3 else (0.062 if tier == 2 else 0.038)
+			view.add_trauma(0.68 if tier >= 3 else (0.42 if tier == 2 else 0.22))
+			if tier >= 3: rumble(.85, .95, 190)
+			elif tier == 2: rumble(.55, .75, 130)
+			else: rumble(.25, .55, 85)
+		if sim.flash > flash_seen + .01:
+			view.add_trauma(clampf(sim.flash * .75, .2, .7))
+			rumble(clampf(sim.flash, .4, 1), .5, int(160 + sim.flash * 160))
 		flash_seen = sim.flash
 	if sim.mode == "dying" and now > sim.die_at: _show_end(false)
 	if sim.mode == "title": sim.p.yaw += dt * .05
@@ -298,6 +358,7 @@ func _process(delta: float) -> void:
 			else: prompts = sim.verbs()
 			hud.refresh(prompts, sim.track_at() if prompts.is_empty() else "", pad_on, Input.mouse_mode != Input.MOUSE_MODE_CAPTURED)
 		sfx.ambience(sim.night, sim.raining(), sim.near_water(sim.p.x, sim.p.y, 3), .5 + sin(sim.wind * 3) * .5, .1)
+		sfx.set_tension(sim.danger_level() if sim.mode == "play" else 0.0, sim.mode == "play" and sim.p.hp < 32.0 and sim.p.hp > 0.0, sim.river_proximity(), .1)
 
 func _map_keys(dt: float) -> void:
 	var z := (1.0 if Input.is_physical_key_pressed(KEY_EQUAL) or Input.is_physical_key_pressed(KEY_E) else 0.0) - (1.0 if Input.is_physical_key_pressed(KEY_MINUS) or Input.is_physical_key_pressed(KEY_Q) else 0.0)

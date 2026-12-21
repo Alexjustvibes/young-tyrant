@@ -77,6 +77,9 @@ var night_all := 0.0
 var last_tile := -1
 var last_hurt := 0.0
 var last_hit := 0.0
+var hit_tier := 0
+var last_atk_kind := ""
+var last_atk_t := 0.0
 var dodged := 0
 var not_yet := 0.0
 var call_cd := 0.0
@@ -90,6 +93,17 @@ var held_k := 0.0
 var hatch: Variant = null       # { n } while you are still in the egg
 var chap_end := 0.0
 var die_at := 0.0
+var _buf_act := ""
+var _buf_t := 0.0
+var _bite_sweep_t := 0.0
+var _bite_sneak := false
+var _bite_tired := 1.0
+var _vis_cache := 1.0
+var _busy_targets: Dictionary = {}
+var _wp_from := PackedInt32Array()
+var _wp_stamp := PackedInt32Array()
+var _wp_q := PackedInt32Array()
+var _wp_gen := 0
 
 func clampf_(v: float, a: float, b: float) -> float: return clampf(v, a, b)
 
@@ -160,6 +174,7 @@ func pan_for(e: Variant) -> Array:
 	var ra := rel_angle(e)
 	return [sin(ra), cos(ra) < -0.25]
 func say(kind: String, e: Variant, vol: float = 1.0) -> void:
+	if e == null or (e is Ent and e.dead): return
 	var d := dist(e, p)
 	var v := vol * pow(clampf(1.0 - d / 620.0, 0, 1), 1.3)
 	if v > 0.02:
@@ -187,7 +202,9 @@ func water_t(X: int, Y: int) -> bool: return BIOME[w.t[Y * W + X]].k == "shallow
 func beside_water_t(X: int, Y: int) -> bool:
 	for dy in range(-1, 2):
 		for dx in range(-1, 2):
-			if BIOME[w.t[(Y + dy) * W + X + dx]].drink: return true
+			var nx := X + dx
+			var ny := Y + dy
+			if nx >= 0 and ny >= 0 and nx < W and ny < H and BIOME[w.t[ny * W + nx]].drink: return true
 	return false
 
 func log_event(t: String, quiet_log: bool = false) -> void:   # the same thing twice in a life is told once
@@ -264,6 +281,12 @@ func build_maps() -> void:
 		var b: Dictionary = BIOME[w.t[i]]
 		walk_map[i] = 1 if b.walk else 0
 		swim_map[i] = 1 if b.k == "shallow" or b.k == "deep" or b.k == "swamp" else 0
+	if _wp_from.size() != W * H:
+		_wp_from.resize(W * H)
+		_wp_stamp.resize(W * H)
+		_wp_stamp.fill(0)
+		_wp_q.resize(W * H)
+		_wp_gen = 0
 ## the leader of e's herd, school or pack, or null
 func leader_of(e: Ent) -> Ent:
 	if _index_dirty: _reindex()
@@ -385,6 +408,15 @@ func new_life(seed_value: int, world: WorldGen.World = null) -> void:
 	hatch = null
 	look_e = null
 	print_at = []
+	hit_tier = 0
+	last_atk_kind = ""
+	last_atk_t = 0.0
+	_buf_act = ""
+	_buf_t = 0.0
+	_bite_sweep_t = 0.0
+	_bite_sneak = false
+	_bite_tired = 1.0
+	_busy_targets.clear()
 	rng = RandomNumberGenerator.new()
 	rng.seed = seed ^ 0x9e3779b9
 	calm_for = 32.0
@@ -397,6 +429,7 @@ func new_life(seed_value: int, world: WorldGen.World = null) -> void:
 	p.y = n.y + 1
 	p.yaw = rng.randf() * 6.28
 	F = { stage = 0, chapter = 0, sibs = 1 + int(rng.randf() * 3), eggs = 1 if chance(0.5) else 0, bond = 0, goals = {}, claw = 0, home = null }
+	_vis_cache = visibility()
 	water_spot = find_spot(n.x, n.y, func(X: int, Y: int) -> bool: return land_t(X, Y) and beside_water_t(X, Y), 40)
 	populate()
 	place_spots()
@@ -425,13 +458,48 @@ func place_spots() -> void:
 	var n := nest_pos()
 	var a0 := rng.randf() * 6.28
 	spots = []
+	var used: Array[int] = []
 	for i in SPOTS.size():
 		var a := a0 + float(i) / SPOTS.size() * 6.28
 		var d := 130 + (i % 3) * 95 + rng.randf() * 40
 		var s: Variant = find_spot(n.x + cos(a) * d, n.y + sin(a) * d, func(X: int, Y: int) -> bool:
 			var dn := Vector2(X * T - n.x, Y * T - n.y).length()
 			return clearing(X, Y) and dn > 90 and dn < 460, 12)
-		if s != null: spots.append({ x = s.x, y = s.y, kind = SPOTS[i][0], text = SPOTS[i][1], done = false })
+		if s != null:
+			spots.append({ x = s.x, y = s.y, kind = SPOTS[i][0], text = SPOTS[i][1], done = false })
+			used.append(i)
+	if spots.size() < 4:
+		var unused: Array[int] = []
+		for i in SPOTS.size():
+			if not used.has(i): unused.append(i)
+		var idx := 0
+		for pass_i in 3:
+			if spots.size() >= 4: break
+			var min_sep := 55.0 if pass_i == 0 else 28.0 if pass_i == 1 else 0.0
+			var max_r := 36 if pass_i == 0 else 50 if pass_i == 1 else 65
+			var use_clear := pass_i == 0
+			while spots.size() < 4 and idx < unused.size():
+				var sp_i := unused[idx]
+				var s: Variant = find_spot(n.x, n.y, func(X: int, Y: int) -> bool:
+					if use_clear:
+						if not clearing(X, Y): return false
+					else:
+						if not land_t(X, Y): return false
+					var px := X * T + 8.0
+					var py := Y * T + 8.0
+					if Vector2(px - n.x, py - n.y).length() < 32.0: return false
+					for ex in spots:
+						if Vector2(px - ex.x, py - ex.y).length() < min_sep: return false
+					return true, max_r, 2)
+				if s == null: break
+				spots.append({ x = s.x, y = s.y, kind = SPOTS[sp_i][0], text = SPOTS[sp_i][1], done = false })
+				idx += 1
+		while spots.size() < 4 and idx < unused.size():
+			var sp_i := unused[idx]
+			idx += 1
+			var s: Variant = find_spot(n.x, n.y, land_t, 70, 1)
+			var pos: Vector2 = s if s != null else n
+			spots.append({ x = pos.x, y = pos.y, kind = SPOTS[sp_i][0], text = SPOTS[sp_i][1], done = false })
 
 # =============== goals: the only way to grow ===============
 func goals_now() -> Array[Dictionary]:
@@ -447,12 +515,16 @@ func goal_add(id: String, n: int = 1) -> void:
 	if g == null: return
 	var was: int = F.goals.get(id, 0)
 	if was >= g.need: return
-	F.goals[id] = was + n
+	var now_n := mini(int(g.need), was + n)
+	F.goals[id] = now_n
 	var label := Rules.goal_label(id, F)
-	if F.goals[id] < g.need:
-		toast("%s: %d of %d" % [label, F.goals[id], g.need])
+	var done := now_n >= int(g.need)
+	ui.goal_progress(id, label, now_n, int(g.need), done)
+	if not done:
+		toast("%s: %d of %d" % [label, now_n, g.need])
 		return
 	p.grow_to = minf(Rules.STAGE[stage()].to, p.grow_to + Rules.share_of(stage()))
+	ui.play("goal", 0.0, 0.55)
 	ui.play("grow", 0, 1)
 	p.hp = minf(100, p.hp + 25)
 	toast(label + ": done. You have grown.")
@@ -578,14 +650,14 @@ func _step(vx: float, vy: float) -> void:
 	if biome_at(p.x + vx, p.y).walk: p.x += vx
 	if biome_at(p.x, p.y + vy).walk: p.y += vy
 func update_player(dt: float) -> void:
+	if p.dead and p.hp > 0.0 and mode == "play": p.dead = false
 	var st := stage()
 	var bio := biome_at(p.x, p.y)
 	if p.growth < p.grow_to: p.growth = minf(p.grow_to, p.growth + dt * 1.6)
 	if carry != null:
 		var m: Ent = carry.by
-		if m.dead:
-			carry = null
-			time_scale = 1
+		if m.dead or m.state == "leave" or time - float(carry.get("t", time)) > 26.0 or m.stuck > 3.5:
+			drop_player()
 		else:
 			var off_d: float = Species.ALL.trex.sz * m.scale * 0.42
 			p.x = m.x + cos(m.dir) * off_d
@@ -618,8 +690,9 @@ func update_player(dt: float) -> void:
 		p.step_t -= dt * (1.8 if sprinting else 1.0)
 		if p.step_t <= 0:
 			p.step_t = 0.42
-			ui.play("stepMid" if st == 3 else "stepMe", 0, 0.5 + st * 0.25)
-			if bio.cover >= 0.5 and not p.crouch: ui.play("rustle", 0, 0.15)
+			var rain_k := 0.72 if raining() else 1.0
+			ui.play("stepMid" if st == 3 else "stepMe", 0, (0.5 + st * 0.25) * rain_k)
+			if bio.cover >= 0.5 and not p.crouch: ui.play("rustle", 0, 0.15 * rain_k)
 			if bio.k == "shallow": ui.ripple(p.x, p.y, 0.6 + p_scale() * 2)
 		var ti := t_idx(p.x, p.y)
 		if ti != last_tile:
@@ -632,6 +705,12 @@ func update_player(dt: float) -> void:
 		var v := p_size() * 2.2 * k
 		p.lunge -= dt
 		_step(fx * v, fy * v)
+	if _bite_sweep_t > 0.0:
+		_bite_sweep_t -= dt
+		if p.lunge <= 0.0 or carry != null or mode != "play":
+			_bite_sweep_t = 0.0
+		elif _try_bite_hit(_bite_sneak, _bite_tired):
+			_bite_sweep_t = 0.0
 	if p.push != null:
 		var k := minf(p.push.t, dt)
 		p.push.t -= dt
@@ -694,6 +773,17 @@ func update_player(dt: float) -> void:
 		trail_t = 2
 		trail.append(Vector2(p.x, p.y))
 		if trail.size() > 40: trail.pop_front()
+	if _buf_act != "":
+		if time > _buf_t or mode != "play" or carry != null or p.busy != null:
+			_buf_act = ""
+		elif _buf_act == "dodge":
+			if time - p.dodge_t >= 0.55:
+				_buf_act = ""
+				dodge()
+		elif time >= p.atk_t:
+			var act := _buf_act
+			_buf_act = ""
+			attack(act)
 func reach(e: Ent) -> float:
 	var body: float = 4 + sqrt(e.max_meat) * 0.35 if e.sp == "carcass" else e.S.sz * e.scale * 0.55
 	return 8 + body + p_size() * 0.4
@@ -742,7 +832,28 @@ func smells(e: Ent, d: float) -> bool:
 	return ((e.x - p.x) * cos(wind) + (e.y - p.y) * sin(wind)) / maxf(1, d) > 0.6
 
 # =============== movement ===============
+const SLIDE_ANGS: Array[float] = [0.7854, -0.7854, 1.5708, -1.5708]
+func _nearest_water(x: float, y: float) -> Variant:
+	return find_spot(x, y, func(X: int, Y: int) -> bool: return swim_map[Y * W + X] == 1, 14, 1)
 func move_to(e: Ent, tx: float, ty: float, speed: float, dt: float) -> bool:
+	if e.swimmer and not can_walk(e, e.x, e.y):
+		var ws: Variant = _nearest_water(e.x, e.y)
+		if ws != null:
+			var wdx: float = ws.x - e.x
+			var wdy: float = ws.y - e.y
+			var wd := Vector2(wdx, wdy).length()
+			if wd > 0.5:
+				var ws_step := speed * 0.75 * dt
+				var wnx := e.x + wdx / wd * ws_step
+				var wny := e.y + wdy / wd * ws_step
+				var wi := t_idx(wnx, wny)
+				if swim_map[wi] == 1 or walk_map[wi] == 1:
+					e.x = wnx
+					e.y = wny
+					e.moving = true
+					e.stuck = 0.0
+					e.dir += wrap_angle(atan2(wdy, wdx) - e.dir) * minf(1, dt * 5)
+					return false
 	var dx := tx - e.x
 	var dy := ty - e.y
 	var d := Vector2(dx, dy).length()
@@ -754,6 +865,8 @@ func move_to(e: Ent, tx: float, ty: float, speed: float, dt: float) -> bool:
 	var hurt_k := e.hp / e.max_hp
 	var tired := clampf(1.12 - e.legs * 0.055, 0.58, 1) if e.state == "flee" and not swims(e) else 1.0   # runners tire, and the wounded limp
 	var s := speed * (1.0 if swims(e) else maxf(0.4, b.speed if b.speed else 0.5)) * big * (0.55 if hurt_k < 0.35 else 0.74 if hurt_k < 0.75 else 1.0) * tired * dt
+	var ang := atan2(dy, dx)
+	var move_ang := ang
 	var nx := e.x + dx / d * s
 	var ny := e.y + dy / d * s
 	var moved := false
@@ -763,13 +876,25 @@ func move_to(e: Ent, tx: float, ty: float, speed: float, dt: float) -> bool:
 	if can_walk(e, e.x, ny):
 		e.y = ny
 		moved = true
+	if not moved:
+		var side := 1.0 if (e.id & 1) == 0 else -1.0
+		for base_off in SLIDE_ANGS:
+			var ta := ang + base_off * side
+			var tx2 := e.x + cos(ta) * s
+			var ty2 := e.y + sin(ta) * s
+			if can_walk(e, tx2, ty2):
+				e.x = tx2
+				e.y = ty2
+				move_ang = ta
+				moved = true
+				break
 	e.moving = moved
 	e.stuck = 0.0 if moved else e.stuck + dt
 	if not moved:
 		e.wait = 0
 		e.tx = e.x + (rng.randf() - 0.5) * 200
 		e.ty = e.y + (rng.randf() - 0.5) * 200
-	e.dir += wrap_angle(atan2(dy, dx) - e.dir) * minf(1, dt * 4)
+	e.dir += wrap_angle(move_ang - e.dir) * minf(1, dt * 4)
 	return false
 func face(e: Ent, t: Variant, dt: float, k: float = 4.0) -> void:
 	e.moving = false
@@ -864,9 +989,7 @@ func fight(e: Ent, dt: float) -> void:
 			return
 	elif mine: e.lost = maxf(0, e.lost - dt)
 	var off := wrap_angle(ang_to(e, t) - e.dir)
-	var busy := 0
-	for o in ents:
-		if o.mv != null and o.target == e.target and not o.dead: busy += 1
+	var busy := int(_busy_targets.get(e.target, 0))
 	var cap: int = [1, 2, 2, 3][F.stage] if mine else 3
 	if time >= e.next_mv and busy < cap:
 		var gap := d - touch
@@ -877,6 +1000,7 @@ func fight(e: Ent, dt: float) -> void:
 		var mv: Variant = weighted(can)
 		if mv != null:
 			e.mv = { m = mv, t = 0.0, ph = 0, x = e.x, y = e.y, hit = false, a = 0.0, d = 0.0 }
+			_busy_targets[e.target] = busy + 1
 			e.moving = false
 			if mine:
 				combat_t = time
@@ -943,18 +1067,20 @@ func do_move(e: Ent, t: Object, dt: float) -> void:
 					var q := minf(1, k)
 					var x: float = v.x + cos(v.a) * go * q
 					var y: float = v.y + sin(v.a) * go * q
-					if can_walk(e, x, y) or (m.has("lunge") and near_water(x, y, 1)):
+					if can_walk(e, x, y):
 						e.x = x
 						e.y = y
 					if m.k == "leap": e.hop = sin(PI * q) * 1.1
 			elif m.k == "tail" or m.k == "club": e.dir += dt / m.act * 2.6
 			else:
+				var ox := e.x
+				var oy := e.y
 				var step: float = maxf(0, minf(6, v.d - touch * 0.8)) * dt / m.act
 				e.x += cos(v.a) * step
 				e.y += sin(v.a) * step
 				if not can_walk(e, e.x, e.y):
-					e.x = v.x
-					e.y = v.y
+					e.x = ox
+					e.y = oy
 			if not v.hit and k >= 0.7:
 				v.hit = true
 				e.strike_t = time
@@ -988,6 +1114,9 @@ func land(e: Ent, t: Object, m: Dictionary, k: float) -> void:
 	if time - p.dodge_t < 0.34:
 		say("whoosh", e, 1)
 		dodged += 1
+		p.sta = minf(100.0, p.sta + 8.0)
+		punch = maxf(punch, 0.25)
+		ui.rumble(0.2, 0.45, 70)
 		return
 	var n := raw / Rules.rex_hp(p_scale()) * 100 * (1.25 if p.asleep or p.resting else 1.0)
 	if p.hp > 70: n = minf(n, 68)   # from full health, nothing kills in one blow
@@ -1135,21 +1264,54 @@ func knows(kind: String) -> bool:
 	if kind == "bite": return true
 	if kind == "claw": return bool(F.claw)
 	return F.stage >= 2
+func _try_bite_hit(sneaking: bool, tired: float) -> bool:
+	if play_fight != null:
+		var s: Ent = play_fight.s
+		var d := dist(s, p)
+		if d < contact(s, p) + 16 + p_size() * 0.3 and absf(rel_angle(s)) < 1.1:
+			hit_ent(s, "bite", sneaking, tired)
+			return true
+		return false
+	var A: Dictionary = Rules.ATK.bite
+	var best: Ent = null
+	var bs := 1e9
+	for e in ents:
+		if e.dead or e.sp == "carcass" or e.hidden: continue
+		var d := dist(e, p)
+		if d > reach(e) * A.reach + p_size() * 0.3: continue
+		var ra := absf(rel_angle(e))
+		if ra > A.arc + (0.3 if d < 10 else 0.0): continue
+		var sc := d + ra * 20.0
+		if sc < bs:
+			bs = sc
+			best = e
+	if best != null:
+		hit_ent(best, "bite", sneaking, tired)
+		return true
+	return false
 func attack(kind: String) -> void:
 	if mode != "play" or carry != null: return
 	var A: Dictionary = Rules.ATK[kind]
 	if p.asleep: wake()
-	if time < p.atk_t or p.busy != null: return
 	if not knows(kind):
 		if time > not_yet:
 			not_yet = time + 6
 			if kind == "claw": toast("Play fight with a sibling to learn this." if F.stage else "You are too young to use your claws.")
 			else: toast("You will learn to use your tail when you are older.")
 		return
+	if p.busy != null: return
+	if time < p.atk_t:
+		if p.atk_t - time <= 0.14:
+			_buf_act = kind
+			_buf_t = time + 0.14
+		return
 	if p.sta < 3: return
 	var tired := 0.6 if p.winded else 1.0
 	p.atk_t = time + A.cd * (1.4 if p.winded else 1.0)
 	p.sta = maxf(0, p.sta - A.sta)
+	last_atk_kind = kind
+	last_atk_t = time
+	_bite_sweep_t = 0.0
 	var sneaking := p.crouch
 	p.crouch = false
 	p.eating = null
@@ -1157,21 +1319,27 @@ func attack(kind: String) -> void:
 	if kind == "bite":
 		p.lunge = 0.16; punch = 1; ui.fx("jaws"); ui.play("bite", 0, 0.8)
 	if kind == "claw":
-		ui.fx("claws"); ui.play("whoosh", 0, 0.7)
+		ui.fx("claws"); ui.play("claw", 0, 0.85); ui.play("whoosh", 0, 0.55)
 	if kind == "tail":
 		roll = 0.16 * (-1 if chance(0.5) else 1)
-		ui.play("whoosh", 0, 1, true)
+		ui.play("tail", 0, 0.95, true)
+		ui.play("whoosh", 0, 0.7, true)
 		shake = maxf(shake, 0.25)
 		ui.burst(p.x - cos(p.yaw) * p_size() * 0.5, p.y - sin(p.yaw) * p_size() * 0.5, 0.2, { n = 12, color = "#8a7a5a", spread = 2.0, up = 1.0, size = 0.09 })
-	if play_fight != null and kind == "bite":
-		var s: Ent = play_fight.s
-		var d := dist(s, p)
-		if d < contact(s, p) + 16 + p_size() * 0.3 and absf(rel_angle(s)) < 1.1:
-			hit_ent(s, kind, sneaking, tired)
-			return
-		if not play_fight.told:
-			play_fight.told = true
-			toast("Missed. Get close, and nip when it crouches.")
+	if play_fight != null:
+		if kind == "bite" or kind == "claw":
+			var s: Ent = play_fight.s
+			var d := dist(s, p)
+			if d < contact(s, p) + 16 + p_size() * 0.3 and absf(rel_angle(s)) < 1.1:
+				hit_ent(s, kind, sneaking, tired)
+				return
+			if kind == "bite":
+				_bite_sweep_t = 0.12
+				_bite_sneak = sneaking
+				_bite_tired = tired
+			if not play_fight.told:
+				play_fight.told = true
+				toast("Missed. Get close, and nip when it crouches.")
 		return
 	var hits: Array = []
 	for e in ents:
@@ -1183,12 +1351,19 @@ func attack(kind: String) -> void:
 		if ra > A.arc + (0.3 if d < 10 else 0.0): continue
 		hits.append([d + ra * 20, e])
 	hits.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	if hits.is_empty():
+		if kind == "bite":
+			_bite_sweep_t = 0.12
+			_bite_sneak = sneaking
+			_bite_tired = tired
+		return
 	for i in mini(4 if kind == "tail" else 1, hits.size()): hit_ent(hits[i][1], kind, sneaking, tired)
 func hit_ent(e: Ent, kind: String, sneaking: bool, tired: float) -> void:
 	var A: Dictionary = Rules.ATK[kind]
 	var S: Dictionary = e.S
-	last_hit = time
 	if play_fight != null and play_fight.s == e:
+		hit_tier = 1
+		last_hit = time
 		play_hit()
 		return
 	if e.tag == "sibling" or e.tag == "chick":
@@ -1199,24 +1374,32 @@ func hit_ent(e: Ent, kind: String, sneaking: bool, tired: float) -> void:
 		e.head_t = time + 2
 		say("mother", e, 0.6)
 		return
-	var unseen := e.mood == 0 and e.state != "fight" and e.state != "flee" and e.state != "confront" and e.alert_t < time
-	var ambush := sneaking and unseen
 	var off := wrap_angle(ang_to(e, p) - e.dir)
+	var mx := 1.5 if e.sp == "thesc" else (float(Rules.WARY[e.sp].fuse) * e.nerve if Rules.WARY.has(e.sp) else 1.5)
+	var not_engaged := e.state != "fight" and e.state != "flee" and e.state != "confront"
+	var unseen := not_engaged and ((e.mood == 0 and e.alert_t < time) or (e.mood <= 1 and e.fuse < mx * 0.35) or absf(off) > 2.0)
+	var ambush := sneaking and unseen
 	var open := 1.4 if e.mv != null and e.mv.ph == 2 else 1.0
 	var arm := Rules.armour(e.sp, off)
 	var n: float = Rules.rex_bite(p_scale()) * A.dmg * R(0.88, 1.12) * tired * open * (2.6 if ambush else 1.3 if unseen else 1.0) * arm
 	F.hits = F.get("hits", 0) + 1
 	foe = e; foe_t = time; combat_t = time; quiet = 0; shake = maxf(shake, 0.28)
-	ui.play("hit", pan_for(e)[0], 0.9)
+	var pan: float = pan_for(e)[0]
+	ui.play("hit", pan, 0.9)
 	heat(e.x, e.y)
 	if arm < 0.6:
-		ui.play("snap", pan_for(e)[0], 0.5)
+		ui.play("snap", pan, 0.5)
 		if not F.get("armour_" + e.sp, 0):
 			F["armour_" + e.sp] = 1
 			toast("Your teeth slide on armour. This will take a long time." if e.sp == "ankylo" else "Horn and bone in front. Get round to its side.")
-	if chance(A.bleed): e.bleed_t = time + 9
+	var did_bleed := false
+	if chance(A.bleed):
+		e.bleed_t = time + 9
+		did_bleed = true
 	var was := e.state
+	var heavy_tail := false
 	if kind == "tail" and size_of(e) < p_size() * 1.15:
+		heavy_tail = true
 		var a := ang_to(p, e)
 		var x := e.x + cos(a) * 12
 		var y := e.y + sin(a) * 12
@@ -1233,7 +1416,8 @@ func hit_ent(e: Ent, kind: String, sneaking: bool, tired: float) -> void:
 			F.told_ambush = 1
 			toast("It never saw you. A strike from hiding hurts far more.")
 		if S.diet == "plants": goal_add("stalk")
-	if kind == "claw": goal_add("claw")
+	if kind == "claw" and not kin(e) and e.tag != "female" and e.tag != "mate" and not (swims(e) and e.sp != "croc"):
+		goal_add("claw")
 	if e.tag == "female":
 		e.interest = maxf(0, e.interest - 60)
 		toast("She will remember that.")
@@ -1252,8 +1436,25 @@ func hit_ent(e: Ent, kind: String, sneaking: bool, tired: float) -> void:
 			toast("He swats you aside like nothing. Leave the grown males alone.")
 		e.mood = 0
 		e.fuse = 0
+		hit_tier = 1
+		last_hit = time
 		return
 	damage(e, n, p)
+	if ambush or e.dead:
+		hit_tier = 3
+	elif open > 1.0 or heavy_tail or did_bleed:
+		hit_tier = 2
+	else:
+		hit_tier = 1
+	if hit_tier == 3:
+		shake = maxf(shake, 0.48)
+		punch = maxf(punch, 0.85)
+		if not e.dead: ui.play("crunch", pan, 0.85)
+	elif hit_tier == 2:
+		shake = maxf(shake, 0.36)
+		punch = maxf(punch, 0.55)
+		if not e.dead: ui.play("crunch", pan, 0.5)
+	last_hit = time
 	if not e.dead and was == "eat" and e.state != "flee": aggro(e, p)
 func slain(e: Ent) -> Ent:
 	var S: Dictionary = e.S
@@ -1262,14 +1463,29 @@ func slain(e: Ent) -> Ent:
 	var c := body_of(e)
 	c.known = true
 	if swims(e) and e.sp != "croc":
-		c.x = p.x + cos(p.yaw) * 4
-		c.y = p.y + sin(p.yaw) * 4
+		var fx := p.x + cos(p.yaw) * 4
+		var fy := p.y + sin(p.yaw) * 4
+		if biome_at(fx, fy).walk:
+			c.x = fx
+			c.y = fy
+		else:
+			c.x = p.x
+			c.y = p.y
 	if not F.get("killed_" + e.sp, 0):
 		F["killed_" + e.sp] = 1
 		log_event(("Caught your first " if small else "Killed your first ") + S.name + " on day %d." % day())
 	else: toast(("Caught a " + S.name + ".") if small or swims(e) else ("The " + S.name + " is dead."))
 	if not swims(e): goal_add("hunt")
-	if stage() == 1 and not F.claw and not F.sibs: learn_claw()
+	if stage() == 1 and not F.claw:
+		F.s1_kills = F.get("s1_kills", 0) + 1
+		var sib_near := false
+		if F.sibs:
+			for s in all_tag("sibling"):
+				if dist(s, p) <= 400.0:
+					sib_near = true
+					break
+		if not F.sibs or not sib_near or F.s1_kills >= 3:
+			learn_claw()
 	if e.tag == "male": F.males_beaten = F.get("males_beaten", 0) + 1
 	if S.diet == "plants" and e.sp != "trike":   # one falls, and the herd breaks
 		for o in group_of(e):
@@ -1282,7 +1498,13 @@ func slain(e: Ent) -> Ent:
 				o.calm = time + 60
 	return c
 func dodge() -> bool:
-	if mode != "play" or p.winded or p.sta < 10 or has("broken") or p.busy != null or carry != null or time - p.dodge_t < 0.55: return false
+	if mode != "play" or p.winded or has("broken") or p.busy != null or carry != null: return false
+	if time - p.dodge_t < 0.55:
+		if 0.55 - (time - p.dodge_t) <= 0.14 and p.sta >= 10.0:
+			_buf_act = "dodge"
+			_buf_t = time + 0.14
+		return false
+	if p.sta < 10.0: return false
 	var f := input_f
 	var s := input_s
 	if Vector2(f, s).length() < 0.2:
@@ -1293,11 +1515,17 @@ func dodge() -> bool:
 	var n := sin(p.yaw)
 	var v := 46 + p_size() * 1.9
 	p.dodge_t = time
-	p.sta -= 12
+	p.sta = maxf(0.0, p.sta - minf(p.sta, 10.0))
+	p.crouch = false
+	p.eating = null
+	p.drinking = false
+	p.lunge = 0.0
+	_bite_sweep_t = 0.0
 	p.push = { x = (c * f - n * s) / l * v, y = (n * f + c * s) / l * v, t = 0.28 }
-	roll = -0.12 * signf(s if s else 0.01)
-	ui.play("whoosh", 0, 0.5)
-	ui.play("rustle", 0, 0.3)
+	roll = -0.12 * signf(s) if absf(s) > 0.05 else 0.0
+	ui.play("dodge", 0.0, 0.7)
+	ui.play("whoosh", 0, 0.45)
+	ui.play("rustle", 0, 0.25)
 	return true
 func in_fight() -> bool:
 	if time - combat_t < 6: return true
@@ -1521,6 +1749,10 @@ func think(e: Ent, dt: float) -> void:
 			else:
 				face(e, meal, dt)
 				meal.meat -= dt * (2.2 if size_of(e) > 20 else 0.8)
+				if meal.meat <= 0:
+					meal.dead = true
+					e.meal = null
+					e.state = "wander"
 			return
 		"raid":
 			think_raid(e, dt, d)
@@ -1559,7 +1791,7 @@ func think(e: Ent, dt: float) -> void:
 		var best: Ent = null
 		var bd: float = S.sense
 		for o in ents:
-			if not o.dead and ok.has(o.sp) and o.scale < 1:
+			if not o.dead and ok.has(o.sp) and o.state != "leave":
 				var q := dist(o, e)
 				if q < bd:
 					bd = q
@@ -1627,18 +1859,21 @@ func spook(e: Ent, d: float, see: float, near: float, dt: float, mx: float) -> b
 
 ## Four times a second: does it see or smell you, and what does it make of you?
 func perceive(e: Ent, d: float, dt: float) -> void:
+	if d > 460.0 and e.mood == 0: return
 	var S: Dictionary = e.S
 	var st: int = F.stage
 	var ps := p_size()
 	var ratio := ps / size_of(e)
 	if e.state in ["leave", "fight", "flee", "stalk", "confront", "raid", "search", "stampede"]: return
 	var calm := e.calm > time
-	var vis := visibility()
+	var vis := _vis_cache
 	if e.sp == "croc":
 		if not calm and d < 120 and (in_water(p.x, p.y) or p.drinking) and not (mom_near() and st == 0 and chance(0.7)):
 			aggro(e, p, 11)
 			e.next_mv = time + R(1.1, 2.2)
 			croc_warn = e
+			ui.ripple(e.x, e.y, 1.8)
+			say("splash", e, 0.45)
 		return
 	if e.numb > time and p.crouch and d > 12: return   # it has just looked you over and decided you are nothing
 	if e.sp == "mesodma":
@@ -1839,7 +2074,7 @@ func greet(e: Ent) -> void:
 
 # ---- stalking: follow your trail, creep close, strike from behind
 func start_stalk(e: Ent) -> void:
-	if e == null: return
+	if e == null or e.dead: return
 	var sc := smells(e, dist(e, p))
 	for o in group_of(e):
 		if o.state == "fight": continue
@@ -1927,11 +2162,11 @@ func think_fish(e: Ent, dt: float, d: float) -> void:
 				ui.burst(e.x, e.y, 0, { n = 8, color = "#cfe4e6", spread = 0.6, up = 1.6, size = 0.04 })
 		return
 	if d < 260:
-		if chance(dt * 0.035):
+		if chance(dt * (0.07 if raining() else 0.035)):
 			e.jump = { t = 0.0 }
 			ui.ripple(e.x, e.y, 1)
 			return
-		if chance(dt * 0.22): ui.ripple(e.x, e.y, 1.1 if e.sp == "gar" else 0.6)
+		if chance(dt * (0.35 if raining() else 0.22)): ui.ripple(e.x, e.y, 1.1 if e.sp == "gar" else 0.6)
 	if e.state == "flee":
 		e.running = true
 		if move_to(e, e.tx, e.ty, S.run, dt) or time > e.flee_t: e.state = "wander"
@@ -2310,7 +2545,8 @@ func think_mother(e: Ent, dt: float, d: float) -> void:
 	var S: Dictionary = Species.ALL.trex
 	var n := nest_pos()
 	if carry != null and carry.by == e:
-		if move_to(e, carry.to.x, carry.to.y, S.speed * 1.9, dt): drop_player()
+		if time - float(carry.get("t", time)) > 25.0 or e.stuck > 3.0 or move_to(e, carry.to.x, carry.to.y, S.speed * 1.9, dt):
+			drop_player()
 		return
 	if e.state == "fight":
 		fight(e, dt)
@@ -2366,7 +2602,12 @@ func think_mother(e: Ent, dt: float, d: float) -> void:
 				e.carrying = false
 				e.job = "idle"
 				e.food = minf(100, e.food + 40)
-				carcass(n.x + 9, n.y + 13, 70, "thesc").known = true
+				var cx := n.x + 9
+				var cy := n.y + 13
+				if not biome_at(cx, cy).walk:
+					cx = n.x if biome_at(n.x, n.y).walk else e.x
+					cy = n.y if biome_at(n.x, n.y).walk else e.y
+				carcass(cx, cy, 70, "thesc").known = true
 				toast("Your mother has brought food to the nest.")
 				say("mother", e, 1)
 			return
@@ -2413,7 +2654,8 @@ func start_carry(m: Ent, to: Variant) -> void:
 		m.job = "idle"
 		return
 	m.job = "carry"
-	carry = { by = m, to = to }
+	m.stuck = 0.0
+	carry = { by = m, to = to, t = time }
 	time_scale = 3
 	p.crouch = false
 	p.eating = null
@@ -2425,18 +2667,29 @@ func start_carry(m: Ent, to: Variant) -> void:
 		F.carried = 1
 		log_event("Your mother carried you in her jaws.", true)
 func drop_player() -> void:
+	if carry == null: return
 	var m: Ent = carry.by
 	var x := m.x + cos(m.dir) * 16
 	var y := m.y + sin(m.dir) * 16
 	if biome_at(x, y).walk:
 		p.x = x
 		p.y = y
+	elif biome_at(m.x, m.y).walk:
+		p.x = m.x
+		p.y = m.y
+	elif not biome_at(p.x, p.y).walk:
+		var safe: Variant = find_spot(m.x, m.y, land_t, 20, 1)
+		var pos: Vector2 = safe if safe != null else nest_pos()
+		p.x = pos.x
+		p.y = pos.y
 	carry = null
 	time_scale = 1
-	m.job = "guard" if m.next_job == "water" else "idle"
-	m.job_t = time + 28
-	m.retr_t = time + 20
-	if m.next_job == "water": toast("She stands over you while you drink.")
+	m.stuck = 0.0
+	if not m.dead:
+		m.job = "guard" if m.next_job == "water" else "idle"
+		m.job_t = time + 28
+		m.retr_t = time + 20
+		if m.next_job == "water": toast("She stands over you while you drink.")
 
 # ---- females, rivals, a mate
 func think_female(e: Ent, dt: float, d: float) -> void:
@@ -2551,6 +2804,12 @@ func woo(e: Ent, n: float) -> void:
 		log_event("Found a mate on day %d." % day(), true)
 		goal_add("mate")
 		later.append([5.0, _mate_follows])
+	elif e.interest >= 80.0 and e.woo_tier < 2:
+		e.woo_tier = 2
+		toast("She draws close, answering your call.")
+	elif e.interest >= 50.0 and e.woo_tier < 1:
+		e.woo_tier = 1
+		toast("She lingers, listening to you.")
 func _mate_follows() -> void:
 	toast("She follows you to your nest." if F.get("home") != null else "She follows you. Find soft ground away from water and scrape out a nest.")
 func think_mate(e: Ent, dt: float, d: float) -> void:
@@ -2619,17 +2878,20 @@ func think_chick(e: Ent, dt: float, d: float) -> void:
 	if e.job == "eat":
 		kin_eat(e, dt)
 		return
-	var t := worst(70, e)
-	if t != null:
-		flee(e, t, 2, true)
-		say("chirp", e, 1)
-		return
-	if e.food < 88:
-		var c := near_carcass(e, 70)
-		if c != null:
-			e.job = "eat"
-			e.meal = c
+	e.scan_t -= dt
+	if e.scan_t <= 0:
+		e.scan_t = 0.5
+		var t := worst(70, e)
+		if t != null:
+			flee(e, t, 2, true)
+			say("chirp", e, 1)
 			return
+		if e.food < 88:
+			var c := near_carcass(e, 70)
+			if c != null:
+				e.job = "eat"
+				e.meal = c
+				return
 	if e.food < 30 and chance(dt * 0.12): say("chirp", e, 0.8)
 	var by_you: bool = d < 90 and Vector2(p.x - h.x, p.y - h.y).length() < 90
 	var cx: float = p.x if by_you else h.x
@@ -2763,7 +3025,9 @@ func threaten() -> void:
 	p.sta = maxf(0, p.sta - 12)
 	ui.burst(p.x, p.y, 0.2, { n = 12, color = "#8a7a5a", spread = 2.4, up = 0.8, size = 0.08 })
 	call_cd = time + 4
-	for e: Ent in ents.duplicate():
+	var n_ents := ents.size()
+	for i in n_ents:
+		var e: Ent = ents[i]
 		if e.dead or e.sp == "carcass" or kin(e) or swims(e) or e.state == "leave": continue
 		var d := dist(e, p)
 		if d > 300: continue
@@ -2813,14 +3077,17 @@ func call2() -> void:
 			not_yet = time + 6
 			toast("There is nobody to share food with any more.")
 		return
+	var share_c: Ent = null
+	if st == 0:
+		share_c = near_carcass(p, 120)
+		if share_c == null:
+			toast("There is no food here to share.")
+			return
 	if p.asleep: wake()
 	call_cd = time + 2.6
 	punch = 0.4
 	if st == 0:
-		var c := near_carcass(p, 120)
-		if c == null:
-			toast("There is no food here to share.")
-			return
+		var c := share_c
 		for t0: float in [0.0, 0.26, 0.52]:
 			later.append([t0, ui.play.bind("chirp", 0.0, 0.8, false)])
 		var k: Ent = null
@@ -2926,7 +3193,12 @@ func take_meat(c: Ent) -> void:
 	toast("You carry the meat in your jaws. Take it to your young.")
 func drop_meat() -> void:
 	if not p.meat: return
-	carcass(p.x + cos(p.yaw) * 10, p.y + sin(p.yaw) * 10, p.meat, p.meat_sp).known = true
+	var dx := p.x + cos(p.yaw) * 10
+	var dy := p.y + sin(p.yaw) * 10
+	if not biome_at(dx, dy).walk:
+		dx = p.x
+		dy = p.y
+	carcass(dx, dy, p.meat, p.meat_sp).known = true
 	p.meat = 0
 func nest_tag() -> bool: return dist(p, nest_pos()) < 24
 func go_sleep() -> void:
@@ -2960,8 +3232,11 @@ func verbs() -> Array[Dictionary]:
 	var keep := 1e9
 	for e in ents:
 		if e.dead or e.hidden: continue
+		var dx := e.x - p.x
+		var dy := e.y - p.y
+		if dx * dx + dy * dy > 180.0 * 180.0: continue
 		var hostile := is_hostile(e)
-		var d := dist(e, p)
+		var d := sqrt(dx * dx + dy * dy)
 		var r := reach(e) * (1.4 if e.sp != "carcass" and size_of(e) < 6 else 1.0) + (55.0 if hostile else 16.0 if Rules.WARY.has(e.sp) and not kin(e) else 0.0)
 		if d > r: continue
 		var a := absf(rel_angle(e))
@@ -3028,7 +3303,8 @@ func verbs() -> Array[Dictionary]:
 		elif e.tag == "chick": _press(out, "Nuzzle your young", _nuzzle_chick.bind(e))
 		elif e.tag == "mate":
 			if h != null and at_home and not F.get("clutch", 0) and not F.get("chicks", 0) and time > F.get("hatch_t", 0.0): _press(out, "Nest with her", lay_eggs)
-			elif h == null and soft_ground(): _press(out, "Scrape out a nest here", scrape)
+			elif h == null and soft_ground() and (F.get("scrape") == null or dist(F.scrape, p) < 45):
+				_press(out, ("Scrape deeper (%d of 3)" % F.scrape.n) if F.get("scrape") != null else "Scrape out a nest here", scrape)
 			else: _press(out, "Nuzzle your mate", _nuzzle_mate.bind(e))
 		elif e.tag == "female" and st >= 2 and not hostile: _press(out, "Nuzzle her", _nuzzle_female.bind(e))
 		elif hostile and e.state != "fight":
@@ -3063,7 +3339,12 @@ func _feed_young(young: Ent) -> void:
 	var sp := p.meat_sp
 	var at: Variant = young if young != null else F.home
 	p.meat = 0
-	carcass(at.x + 6, at.y + 10, m, sp).known = true
+	var dx: float = at.x + 6
+	var dy: float = at.y + 10
+	if not biome_at(dx, dy).walk:
+		dx = at.x if biome_at(at.x, at.y).walk else p.x
+		dy = at.y if biome_at(at.x, at.y).walk else p.y
+	carcass(dx, dy, m, sp).known = true
 	ui.play("bite", 0, 0.6)
 	if F.get("chicks", 0): goal_add("feed")
 func _eat_toggle(c: Ent, eater: Ent) -> void:
@@ -3190,21 +3471,34 @@ const DIRS8: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1),
 func water_path() -> Variant:
 	var t := w.t
 	var s := t_idx(p.x, p.y)
-	var from := PackedInt32Array()
-	from.resize(W * H)
-	from.fill(-1)
-	var q := PackedInt32Array([s])
-	from[s] = s
-	var k := 0
-	while k < q.size():
-		var i := q[k]
-		k += 1
+	var sx := s % W
+	var sy := s / W
+	if _wp_from.size() != W * H:
+		_wp_from.resize(W * H)
+		_wp_stamp.resize(W * H)
+		_wp_stamp.fill(0)
+		_wp_q.resize(W * H)
+		_wp_gen = 0
+	_wp_gen += 1
+	if _wp_gen <= 0:
+		_wp_stamp.fill(0)
+		_wp_gen = 1
+	var gen := _wp_gen
+	var head := 0
+	var tail := 1
+	_wp_q[0] = s
+	_wp_from[s] = s
+	_wp_stamp[s] = gen
+	const MAX_R2 := 75 * 75
+	while head < tail:
+		var i := _wp_q[head]
+		head += 1
 		if BIOME[t[i]].drink:
 			var path: Array[Vector2] = []
 			var j := i
 			while j != s:
 				path.append(Vector2((j % W + 0.5) * T, (j / W + 0.5) * T))
-				j = from[j]
+				j = _wp_from[j]
 			path.reverse()
 			return path
 		var x := i % W
@@ -3213,13 +3507,18 @@ func water_path() -> Variant:
 			var X := x + dd.x
 			var Y := y + dd.y
 			if X < 1 or Y < 1 or X >= W - 1 or Y >= H - 1: continue
+			var rdx := X - sx
+			var rdy := Y - sy
+			if rdx * rdx + rdy * rdy > MAX_R2: continue
 			var nj := Y * W + X
-			if from[nj] >= 0: continue
+			if _wp_stamp[nj] == gen: continue
 			var b: Dictionary = BIOME[t[nj]]
 			if not b.walk and not b.drink: continue
 			if dd.x and dd.y and (not BIOME[t[y * W + X]].walk or not BIOME[t[Y * W + x]].walk): continue
-			from[nj] = i
-			q.append(nj)
+			_wp_stamp[nj] = gen
+			_wp_from[nj] = i
+			_wp_q[tail] = nj
+			tail += 1
 	return null
 func mark_scent(kind: String, key: String, x: float, y: float, r: float) -> void:
 	for s in scents:
@@ -3316,7 +3615,7 @@ func director(dt: float) -> void:
 				tense = true
 				break
 	quiet = 0.0 if tense else quiet + dt * (0.16 if p.asleep else 1.0)
-	if (st >= 2 and find_tag("mate") != null) or not all_tag("chick").is_empty():
+	if (st >= 2 and find_tag("mate") != null) or (F.get("chicks", 0) and not all_tag("chick").is_empty()):
 		raid_tick()
 		if raid_now == null and time > raid_t and F.get("home") != null and not tense:
 			start_raid()
@@ -3332,7 +3631,7 @@ func trouble(kind: String = "") -> void:
 	var up := wind + R(-0.5, 0.5)
 	var any := rng.randf() * 6.28
 	if kind == "":
-		var nest_full: bool = F.get("home") != null and (not all_tag("chick").is_empty() or F.get("clutch", 0)) and raid_now == null
+		var nest_full: bool = F.get("home") != null and ((F.get("chicks", 0) and not all_tag("chick").is_empty()) or F.get("clutch", 0)) and raid_now == null
 		var all := [
 			["stalk", 0.0 if safe else float([3, 4, 2, 0.4][st])],
 			["prowler", 0.0 if safe else float([0, 1.6, 2.4, 2][st])],
@@ -3467,7 +3766,15 @@ func tick(dt: float) -> void:
 		last_day = dnow
 		toast("Day %d" % dnow)
 	update_player(dt)
-	for e: Ent in ents.duplicate():
+	_vis_cache = visibility()
+	_busy_targets.clear()
+	var n_ents := ents.size()
+	for i in n_ents:
+		var o := ents[i]
+		if not o.dead and o.mv != null and o.target != null:
+			_busy_targets[o.target] = int(_busy_targets.get(o.target, 0)) + 1
+	for i in n_ents:
+		var e: Ent = ents[i]
 		if e.dead: continue
 		var dd := dist(e, p)
 		var far: bool = dd > 900 and not kin(e) and not e.raid and e.state != "stalk"
@@ -3525,6 +3832,7 @@ func tick(dt: float) -> void:
 				log_event("Found " + ("the" + nm.substr(3) if nm.begins_with("The") else nm) + ".")
 		goal_check()
 	if p.hp <= 0 and mode == "play":
+		p.dead = true
 		mode = "end"
 		ui.end("")
 func sounds(e: Ent, d: float, dt: float) -> void:
@@ -3534,16 +3842,66 @@ func sounds(e: Ent, d: float, dt: float) -> void:
 	if d > range_: return
 	e.step_t -= dt
 	if e.step_t > 0: return
-	e.step_t = (0.28 if e.running else 0.55) * (1.8 if size > 30 else 1.0 if size > 8 else 0.55) * (1.7 if e.creep else 1.0) * (0.85 + randf() * 0.3)
+	e.step_t = (0.28 if e.running else 0.55) * (1.8 if size > 30 else 1.0 if size > 8 else 0.55) * (1.7 if e.creep else 1.0) * (0.85 + rng.randf() * 0.3)
 	var vol := pow(1 - d / range_, 1.5) * (0.55 if e.creep else 1.0)
 	var pb := pan_for(e)
 	var pan: float = pb[0]
 	var behind: bool = pb[1]
 	var bio := biome_at(e.x, e.y)
 	ui.play("stepBig" if size > 30 else "stepMid" if size > 8 else "stepSmall", pan, vol, behind)
-	if bio.cover >= 0.4 and randf() < 0.65: ui.play("rustle", pan, vol * (1.0 if size > 8 else 0.4) * (0.5 + float(bio.cover)), behind)
-	if bio.k == "forest" and randf() < 0.05: ui.play("snap", pan, vol, behind)
+	if bio.cover >= 0.4 and rng.randf() < 0.65: ui.play("rustle", pan, vol * (1.0 if size > 8 else 0.4) * (0.5 + float(bio.cover)), behind)
+	if bio.k == "forest" and rng.randf() < 0.05: ui.play("snap", pan, vol, behind)
 	var hunting: bool = e.state == "stalk" or (e.state == "fight" and e.target == p)
-	if hunting and randf() < 0.1: ui.play("click" if size < 14 else "growl", pan, vol, behind)
+	if hunting and rng.randf() < 0.1: ui.play("click" if size < 14 else "growl", pan, vol, behind)
 	if size > 30 and d < 170 and e.running: shake = maxf(shake, 0.14 * (1 - d / 170))
 	if hunting: ui.cue(e, vol)
+
+# =============== audio and atmosphere queries ===============
+## 0..1 intensity of immediate danger: active combat, nearby hostile or stalking predators, or a raid
+func danger_level() -> float:
+	if p == null: return 0.0
+	var lv := 0.0
+	if time - combat_t < 6.0:
+		lv = maxf(lv, clampf(1.0 - (time - combat_t) / 6.0, 0.55, 1.0))
+	if raid_now != null:
+		var h: Variant = family_home()
+		var hr := Vector2(p.x - h.x, p.y - h.y).length()
+		lv = maxf(lv, 0.85 if hr < 260.0 else 0.45)
+	for e in ents:
+		if e.dead or e.hidden or e.sp == "carcass" or kin(e): continue
+		var dx := e.x - p.x
+		var dy := e.y - p.y
+		var d2 := dx * dx + dy * dy
+		if d2 > 360.0 * 360.0: continue
+		if e.state == "fight" and (e.target == p or kin(e.target)):
+			lv = maxf(lv, clampf(1.0 - sqrt(d2) / 360.0, 0.65, 1.0))
+		elif e.state == "confront" or e.mood >= 2.0:
+			lv = maxf(lv, clampf(0.85 - sqrt(d2) / 420.0, 0.35, 0.85))
+		elif e.state == "stalk" and d2 < 260.0 * 260.0:
+			lv = maxf(lv, clampf(0.7 - sqrt(d2) / 340.0, 0.25, 0.7))
+		elif e.state == "raid" and d2 < 320.0 * 320.0:
+			lv = maxf(lv, clampf(0.8 - sqrt(d2) / 400.0, 0.35, 0.8))
+		if lv >= 0.99: return 1.0
+	return clampf(lv, 0.0, 1.0)
+
+## 0..1 closeness to water tiles (shallow, deep, swamp) for dynamic river audio
+func river_proximity() -> float:
+	if w == null or p == null or swim_map.is_empty(): return 0.0
+	var tx := floori(p.x / T)
+	var ty := floori(p.y / T)
+	const R_TILES := 6
+	var best_d2 := (R_TILES + 1) * (R_TILES + 1)
+	for dy in range(-R_TILES, R_TILES + 1):
+		var Y := ty + dy
+		if Y < 0 or Y >= H: continue
+		var row := Y * W
+		for dx in range(-R_TILES, R_TILES + 1):
+			var X := tx + dx
+			if X < 0 or X >= W: continue
+			if swim_map[row + X] == 1:
+				var d2 := dx * dx + dy * dy
+				if d2 < best_d2:
+					best_d2 = d2
+					if d2 == 0: return 1.0
+	if best_d2 > R_TILES * R_TILES: return 0.0
+	return clampf(1.0 - sqrt(float(best_d2)) / float(R_TILES), 0.0, 1.0)

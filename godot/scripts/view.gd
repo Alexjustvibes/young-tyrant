@@ -11,16 +11,32 @@ const SCENT := { food = Color(1, .78, .12), water = Color(.1, .42, 1), hunter = 
 const PRINT := { toes = ["trex", "raptor", "trood", "thesc", "pachy"], broad = ["edmonto"], round = ["trike", "ankylo"], paw = ["didel", "mesodma"] }
 const BITS := 700
 const CH := 24   # vegetation chunk size, in tiles
+const MAX_SPAWNS_PER_FRAME := 10
+
+const SHADER_WATER: Shader = preload("res://shaders/water.gdshader")
+const SHADER_FOLIAGE: Shader = preload("res://shaders/foliage.gdshader")
+const SHADER_TERRAIN: Shader = preload("res://shaders/terrain.gdshader")
+const SHADER_SCENT: Shader = preload("res://shaders/scent.gdshader")
+const SHADER_RAIN: Shader = preload("res://shaders/rain.gdshader")
+const SHADER_MOTES: Shader = preload("res://shaders/motes.gdshader")
+
+static var _tex_cache: Dictionary = {}
 
 var sim: Sim
 var play_sound: Callable = func(_k: String, _p: float, _v: float) -> void: pass
 var reduced := false
+var quality := 1   # 0 = Balanced (no SSAO, shorter chunk draw), 1 = High (SSAO + full lush view)
+var trauma := 0.0
 
 var cam: Camera3D
 var env: Environment
 var sky_mat: ProceduralSkyMaterial
 var sun: DirectionalLight3D
 var terrain: MeshInstance3D
+var terrain_mat: ShaderMaterial
+var water_mat: ShaderMaterial
+var fern_mat: ShaderMaterial
+var grass_mat: ShaderMaterial
 var moon: DirectionalLight3D
 var world: Node3D           # everything rebuilt for each new life
 var hgrid := PackedFloat32Array()
@@ -29,9 +45,12 @@ var chunk_c: Array[Vector2] = []
 var nest_view: Node3D
 var stars: MeshInstance3D
 var moon_disc: MeshInstance3D
-var rain: MeshInstance3D
+var rain: MultiMeshInstance3D
+var rain_mat: ShaderMaterial
+var motes: MultiMeshInstance3D
+var mote_mat: ShaderMaterial
 var sniff_mi: MeshInstance3D
-var sniff_mat: StandardMaterial3D
+var sniff_mat: ShaderMaterial
 var bits: MultiMeshInstance3D
 var bit_a: Array[Dictionary] = []
 var bit_i := 0
@@ -45,8 +64,16 @@ var egg: Egg = null
 var lid_k := 0.0               # eyelids: 0 open, 1 shut
 var cam_dip := 0.0
 var wet_k := 0.0
+var mist_k := 0.0
 var held_k := 0.0
 var fov := 75.0
+
+var _chunk_dist := 235.0
+var _shake_t := 0.0
+var _atk_kind := ""
+var _atk_t := 0.0
+var _atk_dur := 0.28
+var _wind_dir := Vector2(0.8, 0.6)
 
 func _ready() -> void:
 	cam = Camera3D.new()
@@ -63,31 +90,75 @@ func _ready() -> void:
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
 	sky_mat = ProceduralSkyMaterial.new()
-	sky_mat.sun_angle_max = 8
-	sky_mat.sun_curve = .1
+	sky_mat.sun_angle_max = 10.0
+	sky_mat.sun_curve = .12
 	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
 	sky.radiance_size = Sky.RADIANCE_SIZE_32   # it only lights rough, flat-shaded things: detail here costs frames and shows nowhere
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
-	env.tonemap_mode = Environment.TONE_MAPPER_ACES
+	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.glow_enabled = true
+	env.glow_intensity = 0.35
+	env.glow_bloom = 0.08
+	env.glow_hdr_threshold = 1.05
+	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
+	env.ssao_radius = 1.1
+	env.ssao_intensity = 1.15
+	env.ssao_power = 1.5
+	env.ssao_detail = 0.35
+	env.ssao_horizon = 0.06
+	env.ssao_sharpness = 0.98
+	env.ssao_light_affect = 0.25
 	env.fog_enabled = true
 	env.fog_sky_affect = 0.0
 	env.fog_density = .004
+	env.fog_sun_scatter = 0.30
 	we.environment = env
 	add_child(we)
 	sun = DirectionalLight3D.new()
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL   # one shadow map: split ones cost a laptop a third of its frame
-	sun.directional_shadow_max_distance = 60
+	sun.directional_shadow_max_distance = 65
 	sun.shadow_bias = .04
 	sun.shadow_normal_bias = 1.0
 	add_child(sun)
 	moon = DirectionalLight3D.new()
-	moon.light_color = Color("#9db4e8")
+	moon.light_color = Color("#9db8ec")
 	moon.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 	add_child(moon)
+	set_quality(quality)
+
+# ---------------- quality & camera game-feel API ----------------
+func set_quality(level: int) -> void:
+	quality = clampi(level, 0, 2)
+	if env:
+		env.ssao_enabled = quality >= 2
+		env.glow_enabled = quality >= 1
+	_chunk_dist = 250.0 if quality >= 2 else (225.0 if quality == 1 else 175.0)
+	if terrain_mat:
+		terrain_mat.set_shader_parameter("detail_strength", 0.90 if quality >= 2 else (0.78 if quality == 1 else 0.45))
+
+func add_trauma(amount: float) -> void:
+	trauma = clampf(trauma + amount, 0.0, 1.0)
+
+func trigger_attack(kind: String) -> void:
+	_atk_kind = kind
+	_atk_t = 0.0001
+	match kind:
+		"bite":
+			_atk_dur = 0.28
+			add_trauma(0.28)
+		"claw":
+			_atk_dur = 0.30
+			add_trauma(0.22)
+		"tail":
+			_atk_dur = 0.38
+			add_trauma(0.32)
+		_:
+			_atk_dur = 0.28
+			add_trauma(0.20)
 
 # ---------------- heights ----------------
 func height_at(x: float, y: float) -> float:
@@ -149,27 +220,65 @@ func _compute_heights() -> void:
 			if h[i] > 0: hgrid[i] = (h[i] * 4 + h[i - 1] + h[i + 1] + h[i - W] + h[i + W]) / 8
 
 # ---------------- textures drawn in code ----------------
+static func _blend_px(img: Image, x: int, y: int, c: Color) -> void:
+	var dst := img.get_pixel(x, y)
+	var out_a := c.a + dst.a * (1.0 - c.a)
+	if out_a <= 0.001: return
+	var rgb_r := (c.r * c.a + dst.r * dst.a * (1.0 - c.a)) / out_a
+	var rgb_g := (c.g * c.a + dst.g * dst.a * (1.0 - c.a)) / out_a
+	var rgb_b := (c.b * c.a + dst.b * dst.a * (1.0 - c.a)) / out_a
+	img.set_pixel(x, y, Color(rgb_r, rgb_g, rgb_b, out_a))
+
 static func _stamp(img: Image, x: float, y: float, r: float, c: Color) -> void:
 	var S := img.get_width()
-	for dy in range(-ceili(r), ceili(r) + 1):
-		for dx in range(-ceili(r), ceili(r) + 1):
-			if dx * dx + dy * dy > r * r: continue
-			var X := int(x) + dx
-			var Y := int(y) + dy
-			if X < 0 or Y < 0 or X >= S or Y >= S: continue
-			img.set_pixel(X, Y, c)
+	var ri := ceili(r)
+	var x0 := maxi(0, int(x) - ri)
+	var x1 := mini(S - 1, int(x) + ri)
+	var y0 := maxi(0, int(y) - ri)
+	var y1 := mini(S - 1, int(y) + ri)
+	var r2 := r * r
+	for Y in range(y0, y1 + 1):
+		var dy := float(Y) - y
+		for X in range(x0, x1 + 1):
+			var dx := float(X) - x
+			var d2 := dx * dx + dy * dy
+			if d2 > r2: continue
+			if c.a >= 0.99 and d2 <= (r - 0.85) * (r - 0.85):
+				img.set_pixel(X, Y, c)
+			else:
+				var edge := clampf((r - sqrt(d2)) / 0.95, 0.0, 1.0)
+				_blend_px(img, X, Y, Color(c.r, c.g, c.b, c.a * edge))
 
 static func _line(img: Image, x0: float, y0: float, x1: float, y1: float, w: float, c: Color) -> void:
-	var n := maxi(2, ceili(Vector2(x1 - x0, y1 - y0).length() / maxf(1, w * .4)))
+	var n := maxi(2, ceili(Vector2(x1 - x0, y1 - y0).length() / maxf(0.8, w * .38)))
+	var rad := maxf(0.65, w * 0.5)
 	for i in n + 1:
-		_stamp(img, lerpf(x0, x1, float(i) / n), lerpf(y0, y1, float(i) / n), w / 2, c)
+		var t := float(i) / n
+		_stamp(img, lerpf(x0, x1, t), lerpf(y0, y1, t), rad, c)
 
-static func _ellipse(img: Image, cx: float, cy: float, rx: float, ry: float, c: Color) -> void:
-	for y in range(int(cy - ry), int(cy + ry) + 1):
-		for x in range(int(cx - rx), int(cx + rx) + 1):
-			if pow((x - cx) / rx, 2) + pow((y - cy) / ry, 2) <= 1 and x >= 0 and y >= 0 and x < img.get_width() and y < img.get_height(): img.set_pixel(x, y, c)
+static func _taper_line(img: Image, x0: float, y0: float, x1: float, y1: float, w0: float, w1: float, c0: Color, c1: Color) -> void:
+	var n := maxi(2, ceili(Vector2(x1 - x0, y1 - y0).length() / maxf(0.8, maxf(w0, w1) * .35)))
+	for i in n + 1:
+		var t := float(i) / n
+		_stamp(img, lerpf(x0, x1, t), lerpf(y0, y1, t), maxf(0.6, lerpf(w0, w1, t) * 0.5), c0.lerp(c1, t))
+
+static func _ellipse_soft(img: Image, cx: float, cy: float, rx: float, ry: float, c: Color, feather: float = 0.25) -> void:
+	var S := img.get_width()
+	var x0 := maxi(0, int(floorf(cx - rx - 1.0)))
+	var x1 := mini(S - 1, int(ceilf(cx + rx + 1.0)))
+	var y0 := maxi(0, int(floorf(cy - ry - 1.0)))
+	var y1 := mini(S - 1, int(ceilf(cy + ry + 1.0)))
+	for y in range(y0, y1 + 1):
+		var ny := (float(y) - cy) / ry
+		for x in range(x0, x1 + 1):
+			var nx := (float(x) - cx) / rx
+			var d := sqrt(nx * nx + ny * ny)
+			if d > 1.0: continue
+			var a := 1.0 if d < 1.0 - feather else clampf((1.0 - d) / maxf(feather, 0.001), 0.0, 1.0)
+			_blend_px(img, x, y, Color(c.r, c.g, c.b, c.a * a))
 
 func _ground_tex() -> ImageTexture:
+	if _tex_cache.has("ground"): return _tex_cache.ground
 	var S := 128
 	var img := Image.create(S, S, true, Image.FORMAT_RGB8)
 	for y in S:
@@ -177,57 +286,164 @@ func _ground_tex() -> ImageTexture:
 			var v := (190 + WorldGen.fhash(x, y, 9) * 65 * (WorldGen.vnoise(x / 8.0, y / 8.0, 4) * .6 + .4)) / 255.0
 			img.set_pixel(x, y, Color(v, v, v))
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache.ground = tex
+	return tex
 
+## 256x256 multi-frond Cretaceous fern with arched stems, serrated leaflets & sunlit tip highlights
 func _fern_tex() -> ImageTexture:
+	if _tex_cache.has("fern"): return _tex_cache.fern
+	var S := 256
+	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var stem_base := Color("#2a421e")
+	var stem_tip := Color("#5b8438")
+	var leaf_dark := Color("#365d24")
+	var leaf_mid := Color("#4f8032")
+	var leaf_tip := Color("#7ea646")
+	for j in range(-4, 5):
+		var rot := j * 0.255
+		var height_k := 0.96 - absf(float(j)) * 0.045
+		var arch_k := float(j) * 14.0
+		var cr := cos(rot)
+		var sr := sin(rot)
+		var to_px := func(px: float, py: float) -> Vector2:
+			return Vector2(S * 0.5 + px * cr - py * sr, S - 3.0 + px * sr + py * cr)
+		var prev: Vector2 = to_px.call(0.0, 0.0)
+		for k in range(1, 17):
+			var tt := k / 16.0
+			var bx := (2.0 * (1.0 - tt) * tt * arch_k * 0.45 + tt * tt * arch_k)
+			var by := -(2.0 * (1.0 - tt) * tt * (S * 0.52) + tt * tt * (S * 0.93 * height_k))
+			var cur: Vector2 = to_px.call(bx, by)
+			_taper_line(img, prev.x, prev.y, cur.x, cur.y, lerpf(4.4, 1.4, (k - 1) / 16.0), lerpf(4.4, 1.4, tt), stem_base.lerp(stem_tip, (k - 1) / 16.0), stem_base.lerp(stem_tip, tt))
+			prev = cur
+		var tt2 := 0.14
+		while tt2 < 0.96:
+			var bx := (2.0 * (1.0 - tt2) * tt2 * arch_k * 0.45 + tt2 * tt2 * arch_k)
+			var by := -(2.0 * (1.0 - tt2) * tt2 * (S * 0.52) + tt2 * tt2 * (S * 0.93 * height_k))
+			var env_w := sin(clampf((tt2 - 0.08) / 0.92, 0.0, 1.0) * PI)
+			var plen := (10.0 + 26.0 * env_w) * height_k
+			var base_col := leaf_dark.lerp(leaf_mid, clampf(tt2 * 1.15, 0.0, 1.0))
+			var tip_col := leaf_mid.lerp(leaf_tip, clampf(tt2 * 1.2, 0.0, 1.0))
+			var a: Vector2 = to_px.call(bx, by)
+			for side in [-1.0, 1.0]:
+				var mid_pt: Vector2 = to_px.call(bx + side * plen * 0.55, by - 5.5 - env_w * 4.0)
+				var tip_pt: Vector2 = to_px.call(bx + side * plen, by - 8.5 - env_w * 5.0)
+				_taper_line(img, a.x, a.y, mid_pt.x, mid_pt.y, 4.6 * (0.55 + 0.45 * env_w), 3.4 * (0.5 + 0.5 * env_w), base_col, base_col.lerp(tip_col, 0.55))
+				_taper_line(img, mid_pt.x, mid_pt.y, tip_pt.x, tip_pt.y, 3.4 * (0.5 + 0.5 * env_w), 1.4, base_col.lerp(tip_col, 0.55), tip_col)
+			tt2 += 0.058
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache.fern = tex
+	return tex
+
+## 128x128 prehistoric sedge / low ground-cover tuft
+func _grass_tex() -> ImageTexture:
+	if _tex_cache.has("grass"): return _tex_cache.grass
 	var S := 128
 	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
-	var c := Color("#4f7a34")
-	for j in range(-3, 4):
-		var rot := j * .32
-		var to_px := func(px: float, py: float) -> Vector2:   # around the bottom middle, turned by rot
-			return Vector2(S / 2.0 + px * cos(rot) - py * sin(rot), S + px * sin(rot) + py * cos(rot))
-		var prev: Vector2 = to_px.call(0, 0)
-		for k in range(1, 13):   # the stem, a quadratic curve
-			var tt := k / 12.0
-			var bx := 2 * (1 - tt) * tt * j * 4 + tt * tt * j * 10
-			var by := 2 * (1 - tt) * tt * (-S * .5) + tt * tt * (-S * .95)
-			var cur: Vector2 = to_px.call(bx, by)
-			_line(img, prev.x, prev.y, cur.x, cur.y, 3, c)
+	var root_c := Color("#2e441f")
+	var mid_c := Color("#557a34")
+	var tip_c := Color("#8ca34b")
+	for i in 15:
+		var u := (float(i) / 14.0) * 2.0 - 1.0
+		var bx0 := S * 0.5 + u * 26.0
+		var by0 := float(S - 1)
+		var lean := u * 28.0 + sin(float(i) * 2.3) * 10.0
+		var h := S * (0.52 + 0.42 * (1.0 - absf(u) * 0.55) - fmod(float(i) * 0.37, 0.22))
+		var prev := Vector2(bx0, by0)
+		var c_base := root_c.lerp(mid_c, fmod(float(i) * 0.29, 0.35))
+		var c_tip := mid_c.lerp(tip_c, 0.45 + fmod(float(i) * 0.41, 0.55))
+		for s in range(1, 9):
+			var t0 := float(s - 1) / 8.0
+			var t1 := float(s) / 8.0
+			var cur := Vector2(bx0 + lean * t1 * t1, by0 - h * t1 + absf(lean) * 0.14 * t1 * t1)
+			_taper_line(img, prev.x, prev.y, cur.x, cur.y, lerpf(5.2, 1.1, t0), lerpf(5.2, 1.1, t1), c_base.lerp(c_tip, t0), c_base.lerp(c_tip, t1))
 			prev = cur
-		var tt2 := .15
-		while tt2 < .95:
-			var y := -S * tt2
-			var x := j * 10 * tt2 * tt2
-			var a: Vector2 = to_px.call(x, y)
-			var l: Vector2 = to_px.call(x - 13 * (1 - tt2), y - 6)
-			var r: Vector2 = to_px.call(x + 13 * (1 - tt2), y - 6)
-			_line(img, a.x, a.y, l.x, l.y, 2.2, c)
-			_line(img, a.x, a.y, r.x, r.y, 2.2, c)
-			tt2 += .08
 	img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache.grass = tex
+	return tex
 
-func _print_tex(kind: String) -> ImageTexture:
+## Soft circular moon disc with gentle lunar maria and luminous edge
+func _moon_tex() -> ImageTexture:
+	if _tex_cache.has("moon"): return _tex_cache.moon
 	var S := 64
 	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
+	var half := (S - 1) * 0.5
+	for y in S:
+		for x in S:
+			var nx := (float(x) - half) / half
+			var ny := (float(y) - half) / half
+			var d := sqrt(nx * nx + ny * ny)
+			if d >= 1.0:
+				img.set_pixel(x, y, Color(1, 1, 1, 0))
+				continue
+			var disc := clampf((0.72 - d) / 0.08, 0.0, 1.0)
+			var halo := pow(clampf(1.0 - d, 0.0, 1.0), 2.4) * 0.38
+			var maria := 0.88 + 0.12 * WorldGen.vnoise(nx * 3.2 + 4.0, ny * 3.2 + 2.0, 19)
+			var shade := lerpf(0.95, maria, disc)
+			var a := clampf(disc + halo * (1.0 - disc), 0.0, 1.0)
+			img.set_pixel(x, y, Color(shade * 1.12, shade * 1.15, shade * 1.24, a))
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache.moon = tex
+	return tex
+
+## Organic pressed footprint decal: darker depressed pad inside, soft glowing scent outline around
+func _print_tex(kind: String) -> ImageTexture:
+	var key := "print_" + kind
+	if _tex_cache.has(key): return _tex_cache[key]
+	var S := 96
+	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
 	img.fill(Color(1, 1, 1, 0))
-	var c := Color.WHITE   # toes point to the top of the image
-	match kind:
-		"toes":
-			_line(img, 32, 46, 32, 8, 9, c); _line(img, 31, 46, 12, 20, 8, c); _line(img, 33, 46, 52, 20, 8, c); _line(img, 32, 46, 32, 56, 9, c)
-		"broad":
-			_line(img, 32, 38, 32, 16, 18, c); _line(img, 30, 42, 14, 26, 16, c); _line(img, 34, 42, 50, 26, 16, c); _line(img, 32, 44, 32, 50, 22, c)
-		"round":
-			_ellipse(img, 32, 40, 20, 18, c)
-			for x: int in [14, 26, 38, 50]: _ellipse(img, x, 16 + absi(x - 32) * .3, 5, 7, c)
-		"paw":
-			_ellipse(img, 32, 42, 13, 11, c)
-			for x: int in [12, 24, 40, 52]: _ellipse(img, x, 20 + absi(x - 32) * .4, 5, 8, c)
-	return ImageTexture.create_from_image(img)
+	var glow_rim := Color(1.0, 1.0, 1.0, 0.88)
+	var press_in := Color(0.46, 0.44, 0.42, 0.72)
+	var draw_shape := func(pad: float, col: Color) -> void:
+		match kind:
+			"toes":
+				_taper_line(img, 48, 69, 48, 12, 13.0 + pad, 7.0 + pad, col, col)
+				_taper_line(img, 46, 68, 18, 29, 11.5 + pad, 6.5 + pad, col, col)
+				_taper_line(img, 50, 68, 78, 29, 11.5 + pad, 6.5 + pad, col, col)
+				_ellipse_soft(img, 48, 74, 9.0 + pad * 0.5, 11.0 + pad * 0.5, col, 0.35)
+			"broad":
+				_taper_line(img, 48, 58, 48, 22, 23.0 + pad, 15.0 + pad, col, col)
+				_taper_line(img, 44, 62, 20, 38, 20.0 + pad, 13.0 + pad, col, col)
+				_taper_line(img, 52, 62, 76, 38, 20.0 + pad, 13.0 + pad, col, col)
+				_ellipse_soft(img, 48, 68, 19.0 + pad * 0.5, 14.0 + pad * 0.5, col, 0.38)
+			"round":
+				_ellipse_soft(img, 48, 60, 27.0 + pad * 0.55, 24.0 + pad * 0.55, col, 0.36)
+				for x: int in [21, 39, 57, 75]:
+					_ellipse_soft(img, float(x), 24.0 + absi(x - 48) * 0.32, 7.5 + pad * 0.4, 10.0 + pad * 0.4, col, 0.4)
+			"paw":
+				_ellipse_soft(img, 48, 63, 18.0 + pad * 0.5, 15.0 + pad * 0.5, col, 0.38)
+				for x: int in [18, 36, 60, 78]:
+					_ellipse_soft(img, float(x), 29.0 + absi(x - 48) * 0.4, 7.0 + pad * 0.35, 11.0 + pad * 0.35, col, 0.4)
+	# First draw soft luminous outer scent rim, then stamp darker pressed interior over it
+	draw_shape.call(6.0, Color(1.0, 1.0, 1.0, 0.34))
+	draw_shape.call(2.5, glow_rim)
+	# Darken inner depression without erasing the outer halo
+	var inner := Image.create(S, S, false, Image.FORMAT_RGBA8)
+	inner.fill(Color(0, 0, 0, 0))
+	var old_img := img
+	img = inner
+	draw_shape.call(-2.5, press_in)
+	img = old_img
+	for y in S:
+		for x in S:
+			var ic := inner.get_pixel(x, y)
+			if ic.a > 0.01:
+				var oc := img.get_pixel(x, y)
+				var k := clampf(ic.a * 1.15, 0.0, 0.85)
+				img.set_pixel(x, y, Color(lerpf(oc.r, ic.r, k), lerpf(oc.g, ic.g, k), lerpf(oc.b, ic.b, k), maxf(oc.a, ic.a)))
+	img.generate_mipmaps()
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache[key] = tex
+	return tex
 
 func _dot_tex() -> ImageTexture:
+	if _tex_cache.has("dot"): return _tex_cache.dot
 	var S := 32
 	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
 	for y in S:
@@ -235,7 +451,9 @@ func _dot_tex() -> ImageTexture:
 			var d := Vector2(x - 15.5, y - 15.5).length() / 15.5
 			var a := 1.0 if d < .35 else clampf(lerpf(.85, 0, (d - .35) / .65), 0, 1)
 			img.set_pixel(x, y, Color(1, 1, 1, a))
-	return ImageTexture.create_from_image(img)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache.dot = tex
+	return tex
 
 # ---------------- building a world ----------------
 func build_scene() -> void:
@@ -244,6 +462,12 @@ func build_scene() -> void:
 	chunks.clear()
 	chunk_c.clear()
 	egg = null
+	terrain_mat = null
+	water_mat = null
+	fern_mat = null
+	grass_mat = null
+	rain_mat = null
+	mote_mat = null
 	world = Node3D.new()
 	add_child(world)
 	_compute_heights()
@@ -256,6 +480,7 @@ func build_scene() -> void:
 	world.add_child(nest_view)
 	_build_sniff()
 	_build_rain()
+	_build_motes()
 	_build_bits()
 	_build_prints()
 	places = Node3D.new()
@@ -284,22 +509,30 @@ func _unshaded(c: Color, size: float = 0.0) -> StandardMaterial3D:
 
 func _build_sky_bits() -> void:
 	var sp := PackedVector3Array()
-	for i in 900:
+	var sc := PackedColorArray()
+	var tints := [Color("#fff4dc"), Color("#d6e6ff"), Color("#ffe0b5"), Color("#eef5ff"), Color("#b8d2ff")]
+	for i in 950:
 		var a := randf() * TAU
-		var z := randf()
-		var r := sqrt(1 - z * z)
-		sp.append(Vector3(cos(a) * r * 550, z * 550, sin(a) * r * 550))
+		var z := 0.06 + randf() * 0.94
+		var r := sqrt(maxf(0.0, 1.0 - z * z))
+		sp.append(Vector3(cos(a) * r * 550.0, z * 550.0, sin(a) * r * 550.0))
+		var base_c: Color = tints[i % tints.size()]
+		var bright := 0.42 + pow(randf(), 1.8) * 0.88
+		sc.append(Color(base_c.r * bright, base_c.g * bright, base_c.b * bright, 1.0))
 	stars = MeshInstance3D.new()
-	stars.mesh = _points(sp)
-	stars.material_override = _unshaded(Color(1, 1, 1, 1), 2)
+	stars.mesh = _points(sp, sc)
+	var sm := _unshaded(Color(1, 1, 1, 0), 2.2)
+	sm.vertex_color_use_as_albedo = true
+	stars.material_override = sm
 	stars.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	stars.extra_cull_margin = 16384
 	world.add_child(stars)
 	moon_disc = MeshInstance3D.new()
 	var q := QuadMesh.new()
-	q.size = Vector2(32, 32)
+	q.size = Vector2(44, 44)
 	moon_disc.mesh = q
-	var mm := _unshaded(Color("#e8eef8"))
+	var mm := _unshaded(Color("#edf3ff"))
+	mm.albedo_texture = _moon_tex()
 	mm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	moon_disc.material_override = mm
 	moon_disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -333,7 +566,7 @@ func _build_terrain() -> void:
 			var g: float = c[1]
 			var bl: float = c[2]
 			if b == WorldGen.SHALLOW or b == WorldGen.SWAMP or b == WorldGen.DEEP or b == WorldGen.SEA:
-				r = 92; g = 82; bl = 60
+				r = 86; g = 78; bl = 56
 			if slope > 1.6 and b != WorldGen.CLIFF:
 				r = lerpf(r, 120, .5); g = lerpf(g, 108, .5); bl = lerpf(bl, 92, .5)
 			col[i] = Color(r / 255 * n, g / 255 * n, bl / 255 * n)
@@ -356,27 +589,24 @@ func _build_terrain() -> void:
 	arr[Mesh.ARRAY_INDEX] = idx
 	var tm := ArrayMesh.new()
 	tm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.vertex_color_is_srgb = true
-	mat.albedo_texture = _ground_tex()
-	mat.roughness = 1.0
-	mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
+	terrain_mat = ShaderMaterial.new()
+	terrain_mat.shader = SHADER_TERRAIN
+	terrain_mat.set_shader_parameter("wetness", 0.0)
+	terrain_mat.set_shader_parameter("detail_strength", 0.88 if quality >= 1 else 0.55)
 	terrain = MeshInstance3D.new()
 	terrain.mesh = tm
-	terrain.material_override = mat
+	terrain.material_override = terrain_mat
 	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	world.add_child(terrain)
+
 	var water := MeshInstance3D.new()
 	var pm := PlaneMesh.new()
 	pm.size = Vector2(W * T * M * 1.4, H * T * M * 1.4)
 	water.mesh = pm
-	var wm := StandardMaterial3D.new()
-	wm.albedo_color = Color(Color("#3a6a6c"), .78)
-	wm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	wm.roughness = .12
-	wm.metallic = .2
-	water.material_override = wm
+	water_mat = ShaderMaterial.new()
+	water_mat.shader = SHADER_WATER
+	water_mat.set_shader_parameter("wind_chop", 0.32)
+	water.material_override = water_mat
 	water.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	water.position = Vector3(W * T * M / 2, 0, H * T * M / 2)
 	world.add_child(water)
@@ -421,53 +651,91 @@ static func _ball(seg: int, rings: int) -> SphereMesh:
 	m.radius = 1; m.height = 2; m.radial_segments = seg; m.rings = rings
 	return m
 
-## Trees, ferns, rocks and reeds, one MultiMesh per kind per 24 x 24 tile chunk so far chunks can be hidden.
+static func _xf(pos: Vector3, euler: Vector3 = Vector3.ZERO, scl: Vector3 = Vector3.ONE) -> Transform3D:
+	return Transform3D(Basis.from_euler(euler).scaled(scl), pos)
+
+## Trees, ferns, grass tufts, rocks and reeds, one MultiMesh per kind per 24 x 24 tile chunk so far chunks can be hidden.
 func _build_vegetation() -> void:
 	var w := sim.w
 	var seed := sim.seed
 	var up := func(y: float) -> Transform3D: return Transform3D(Basis.IDENTITY, Vector3(0, y, 0))
 	var geos := {
-		tree = _merged([[_cyl(.06, .1, 1, 6), up.call(.5), "#4a3424"], [_cyl(0, .24, .55, 8), up.call(.5), "#2e4a2a"], [_cyl(0, .18, .42, 8), up.call(.72), "#355a30"], [_cyl(0, .11, .3, 8), up.call(.9), "#3d6636"]]),
-		snag = _merged([[_cyl(.04, .09, 1, 5), up.call(.5), "#2a221c"]]),
-		rock = _merged([[_ball(5, 3), Transform3D.IDENTITY, "#7a7064"]]),
-		shrub = _merged([[_ball(6, 4), Transform3D.IDENTITY, "#5e6a36"]]),
-		reed = _merged([[_cyl(0, .04, 1, 3), up.call(.5), "#7c8650"]]),
+		# Lush multi-tiered prehistoric conifer/redwood: trunk cleanly tapered inside canopy (never pokes through crown!)
+		tree = _merged([
+			[_cyl(.078, .112, .18, 7), _xf(Vector3(0, .09, 0)), "#463423"],                                       # mossy flared root base
+			[_cyl(.012, .078, .66, 7), _xf(Vector3(0, .48, 0)), "#523a26"],                                       # tapered bark trunk (ends at y=0.81 inside tier 4)
+			[_cyl(.040, .295, .28, 9), _xf(Vector3(.01, .39, -.008), Vector3(.035, 0, -.025)), "#233c20"],        # tier 1: deep sweeping lower boughs
+			[_cyl(.034, .248, .28, 9), _xf(Vector3(-.008, .54, .01), Vector3(-.028, .4, .03)), "#2a4925"],        # tier 2: shaded pine
+			[_cyl(.026, .198, .27, 8), _xf(Vector3(.007, .69, .006), Vector3(.025, .9, -.02)), "#32562b"],        # tier 3: rich emerald
+			[_cyl(.018, .145, .25, 8), _xf(Vector3(-.005, .83, -.005), Vector3(-.02, 1.3, .02)), "#3c6430"],      # tier 4: olive-pine upper crown
+			[_cyl(0.0, .092, .24, 7), _xf(Vector3(0, .96, 0), Vector3(.015, .5, 0)), "#497337"],                  # tier 5: sunlit spire apex (y=1.08)
+		]),
+		snag = _merged([
+			[_cyl(.014, .090, .96, 6), _xf(Vector3(0, .48, 0), Vector3(.03, 0, -.02)), "#30261e"],
+			[_cyl(.008, .034, .28, 5), _xf(Vector3(.08, .62, .03), Vector3(.1, 0, -.75)), "#382c22"],
+			[_cyl(.006, .028, .22, 5), _xf(Vector3(-.06, .74, -.04), Vector3(-.2, 0, .68)), "#342920"],
+		]),
+		rock = _merged([
+			[_ball(6, 3), _xf(Vector3(0, 0, 0), Vector3(.2, .4, .1), Vector3(1.0, .78, .92)), "#7b7164"],
+			[_ball(5, 3), _xf(Vector3(.35, -.18, .22), Vector3(-.1, .9, .3), Vector3(.62, .52, .58)), "#6b6257"],
+		]),
+		shrub = _merged([
+			[_ball(6, 4), _xf(Vector3(0, .35, 0), Vector3.ZERO, Vector3(.95, .68, .92)), "#4f5e2c"],
+			[_ball(6, 3), _xf(Vector3(.42, .28, .22), Vector3.ZERO, Vector3(.68, .55, .66)), "#5e6e34"],
+			[_ball(5, 3), _xf(Vector3(-.38, .26, -.18), Vector3.ZERO, Vector3(.64, .52, .62)), "#455427"],
+		]),
+		reed = _merged([
+			[_cyl(0, .034, 1.0, 4), up.call(.5), "#76844b"],
+			[_cyl(0, .028, .85, 4), _xf(Vector3(.08, .41, .04), Vector3(.08, 0, -.12)), "#869154"],
+			[_cyl(0, .026, .78, 4), _xf(Vector3(-.07, .38, -.05), Vector3(-.10, 0, .09)), "#6a7943"],
+		]),
 	}
-	# a fern: two crossed upright quads
+	# Crossed upright foliage quads (reused for ferns and ground-cover grass tufts) with gently fanned normals
 	var fv := PackedVector3Array()
 	var fuv := PackedVector2Array()
+	var fn := PackedVector3Array()
 	for rot: float in [0.0, PI / 2]:
 		var bx := Basis(Vector3.UP, rot)
 		var q := [Vector3(-.5, 0, 0), Vector3(.5, 0, 0), Vector3(.5, 1, 0), Vector3(-.5, 1, 0)]
 		var quv := [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)]
+		var qn := [Vector3(-.22, .92, .32).normalized(), Vector3(.22, .92, .32).normalized(), Vector3(.26, .90, -.32).normalized(), Vector3(-.26, .90, -.32).normalized()]
 		for k: int in [0, 2, 1, 0, 3, 2]:
 			fv.append(bx * q[k])
 			fuv.append(quv[k])
+			fn.append((bx * qn[k]).normalized())
 	var farr := []
 	farr.resize(Mesh.ARRAY_MAX)
 	farr[Mesh.ARRAY_VERTEX] = fv
 	farr[Mesh.ARRAY_TEX_UV] = fuv
-	var fn := PackedVector3Array()
-	for i in fv.size(): fn.append(Vector3.UP)
 	farr[Mesh.ARRAY_NORMAL] = fn
 	var fern := ArrayMesh.new()
 	fern.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, farr)
 	geos.fern = fern
+	geos.grass = fern
+
 	var vmat := StandardMaterial3D.new()
 	vmat.vertex_color_use_as_albedo = true
 	vmat.vertex_color_is_srgb = true
-	vmat.roughness = .95
-	var fmat := StandardMaterial3D.new()
-	fmat.albedo_texture = _fern_tex()
-	fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-	fmat.alpha_scissor_threshold = .5
-	fmat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	fmat.vertex_color_use_as_albedo = true
-	fmat.roughness = .95
+	vmat.roughness = .92
+
+	fern_mat = ShaderMaterial.new()
+	fern_mat.shader = SHADER_FOLIAGE
+	fern_mat.set_shader_parameter("albedo_tex", _fern_tex())
+	fern_mat.set_shader_parameter("alpha_scissor", 0.42)
+	fern_mat.set_shader_parameter("wind_strength", 0.35)
+	fern_mat.set_shader_parameter("translucency", 0.38)
+
+	grass_mat = ShaderMaterial.new()
+	grass_mat.shader = SHADER_FOLIAGE
+	grass_mat.set_shader_parameter("albedo_tex", _grass_tex())
+	grass_mat.set_shader_parameter("alpha_scissor", 0.38)
+	grass_mat.set_shader_parameter("wind_strength", 0.45)
+	grass_mat.set_shader_parameter("translucency", 0.32)
+
 	var nest: Vector2i = w.L.nest
 	for cy in range(0, H, CH):
 		for cx in range(0, W, CH):
-			var L := { tree = [], fern = [], rock = [], shrub = [], reed = [], snag = [] }
+			var L := { tree = [], fern = [], grass = [], rock = [], shrub = [], reed = [], snag = [] }
 			for ty in range(cy, mini(H, cy + CH)):
 				for tx in range(cx, mini(W, cx + CH)):
 					var b := w.t[ty * W + tx]
@@ -482,20 +750,26 @@ func _build_vegetation() -> void:
 						elif b == WorldGen.FOREST:
 							if s == 0 and h < .55: type = "tree"; sxz = 14 + h * 26; sy = sxz
 							elif h < .45: type = "fern"; sxz = 1 + h * 1.6; sy = .9 + h * 1.4
+							elif s == 2 and h < .78: type = "grass"; sxz = 1.15 + h * 1.1; sy = .52 + h * .58
 						elif b == WorldGen.FERN:
-							if h < .8: L.fern.append([tx, ty, s, .9 + h * 1.2, .7 + h * 1.3])
+							if h < .8: L.fern.append([tx, ty, s, .9 + h * 1.2, .7 + h * 1.3, b])
 							if s == 0 and h < .04: type = "tree"; sxz = 16; sy = 16
+							elif s > 0 and h < .68: L.grass.append([tx, ty, s + 3, 1.05 + h * 1.2, .48 + h * .55, b])
 						elif b == WorldGen.SWAMP:
 							if s == 0 and h < .15: type = "snag"; sxz = 8 + h * 30; sy = sxz
 							elif h < .35: type = "reed"; sxz = 1.5; sy = 1.4 + h * 2
+							elif s == 2 and h < .55: type = "grass"; sxz = 1.2 + h * .9; sy = .62 + h * .55
 						elif b == WorldGen.MUD and h < .2: type = "reed"; sxz = 1.5; sy = 1 + h * 3
 						elif b == WorldGen.FLATS:
 							if s == 0 and h < .08: type = "shrub"; sxz = .6 + h * 6; sy = .5 + h * 4
 							elif s == 1 and h < .05: type = "rock"; sxz = .3 + h * 8; sy = .3 + h * 6
-						elif b == WorldGen.UPLAND and s == 0 and h < .12: type = "rock"; sxz = .5 + h * 14; sy = .4 + h * 8
+							elif s == 2 and h < .42: type = "grass"; sxz = 1.1 + h * 1.1; sy = .42 + h * .45
+						elif b == WorldGen.UPLAND:
+							if s == 0 and h < .12: type = "rock"; sxz = .5 + h * 14; sy = .4 + h * 8
+							elif s == 2 and h < .26: type = "grass"; sxz = 1.0 + h * .9; sy = .38 + h * .42
 						elif b == WorldGen.CLIFF and s == 0 and h < .6: type = "rock"; sxz = 2 + h * 5; sy = 2 + h * 6
 						elif b == WorldGen.BURNED and s == 0 and h < .3: type = "snag"; sxz = 6 + h * 20; sy = sxz
-						if type != "": (L[type] as Array).append([tx, ty, s, sxz, sy])
+						if type != "": (L[type] as Array).append([tx, ty, s, sxz, sy, b])
 			var group := Node3D.new()
 			for type: String in L:
 				var list: Array = L[type]
@@ -512,17 +786,37 @@ func _build_vegetation() -> void:
 					var s: int = it[2]
 					var sxz: float = it[3]
 					var sy: float = it[4]
+					var biome_id: int = it[5]
 					var x := (tx + WorldGen.fhash(tx, ty * 3 + s, 11)) * T   # the same spot sim.trunks() uses for trunks
 					var y := (ty + WorldGen.fhash(tx * 7 + s, ty, 13)) * T
 					var r := WorldGen.fhash(tx, ty, s + 31)
+					var r2 := WorldGen.fhash(tx + 17, ty + 29, s + 53)
 					var wide := sxz * .7 if type == "tree" or type == "snag" else sxz
-					var bs := Basis(Vector3.UP, r * TAU).scaled(Vector3(wide, sy, wide))
-					mm.set_instance_transform(n, Transform3D(bs, Vector3(x * M, height_at(x, y) - (sy * .3 if type == "rock" else 0.0), y * M)))
-					var cc := Color(.8 + r * .4, .85 + r * .3, .7 + r * .3) if type == "fern" else Color(.82 + r * .3, .82 + r * .3, .82 + r * .3)
+					var bs := Basis(Vector3.UP, r * TAU)
+					if type == "tree":
+						# Subtle organic tilt (up to ~3.5 degrees) so conifer groves feel alive, never rigid cones
+						bs = Basis(Vector3(1, 0, 0), (r2 - .5) * .11) * Basis(Vector3(0, 0, 1), (r - .5) * .11) * bs
+					bs = bs.scaled(Vector3(wide, sy, wide))
+					var base_y := height_at(x, y) - (sy * .3 if type == "rock" else (0.04 if type == "grass" else 0.0))
+					mm.set_instance_transform(n, Transform3D(bs, Vector3(x * M, base_y, y * M)))
+					var cc: Color
+					if type == "fern":
+						cc = Color(.78 + r * .42, .84 + r2 * .32, .66 + r * .30)
+					elif type == "grass":
+						if biome_id == WorldGen.FLATS or biome_id == WorldGen.UPLAND:
+							cc = Color(1.06 + r * .24, .94 + r2 * .22, .62 + r * .18)   # warm golden dry sedge
+						elif biome_id == WorldGen.SWAMP:
+							cc = Color(.66 + r * .24, .82 + r2 * .26, .58 + r * .20)    # lush damp marsh sedge
+						else:
+							cc = Color(.78 + r * .34, .88 + r2 * .28, .62 + r * .24)    # verdant meadow grass
+					elif type == "tree":
+						cc = Color(.78 + r * .34, .82 + r2 * .32, .74 + r * .26)
+					else:
+						cc = Color(.82 + r * .3, .82 + r * .3, .82 + r * .3)
 					mm.set_instance_color(n, cc)
 				var mi := MultiMeshInstance3D.new()
 				mi.multimesh = mm
-				mi.material_override = fmat if type == "fern" else vmat
+				mi.material_override = fern_mat if type == "fern" else (grass_mat if type == "grass" else vmat)
 				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if type in ["tree", "rock", "snag"] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 				group.add_child(mi)
 			world.add_child(group)
@@ -531,25 +825,89 @@ func _build_vegetation() -> void:
 
 func _build_sniff() -> void:
 	sniff_mi = MeshInstance3D.new()
-	sniff_mat = _unshaded(Color(1, 1, 1, 0), 7)
-	sniff_mat.vertex_color_use_as_albedo = true
-	sniff_mat.albedo_texture = _dot_tex()
-	sniff_mat.no_depth_test = false
+	sniff_mat = ShaderMaterial.new()
+	sniff_mat.shader = SHADER_SCENT
+	sniff_mat.set_shader_parameter("opacity", 0.0)
+	sniff_mat.set_shader_parameter("base_size", 16.0)
+	sniff_mat.set_shader_parameter("wind_dir", _wind_dir)
 	sniff_mi.material_override = sniff_mat
 	sniff_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	sniff_mi.extra_cull_margin = 16384
 	world.add_child(sniff_mi)
 
+## Streaked falling rain ribbons rendered in a single GPU-wrapped MultiMesh
 func _build_rain() -> void:
-	var rp := PackedVector3Array()
-	for i in 3000: rp.append(Vector3((randf() - .5) * 60, randf() * 30, (randf() - .5) * 60))
-	rain = MeshInstance3D.new()
-	rain.mesh = _points(rp)
-	rain.material_override = _unshaded(Color(Color("#bfd0dd"), .6), 2)
+	var rv := PackedVector3Array([
+		Vector3(-.014, 0.0, 0.0), Vector3(.014, 0.0, 0.0), Vector3(.014, .88, 0.0),
+		Vector3(-.014, 0.0, 0.0), Vector3(.014, .88, 0.0), Vector3(-.014, .88, 0.0),
+	])
+	var ruv := PackedVector2Array([
+		Vector2(0, 1), Vector2(1, 1), Vector2(1, 0),
+		Vector2(0, 1), Vector2(1, 0), Vector2(0, 0),
+	])
+	var rarr := []
+	rarr.resize(Mesh.ARRAY_MAX)
+	rarr[Mesh.ARRAY_VERTEX] = rv
+	rarr[Mesh.ARRAY_TEX_UV] = ruv
+	var rmesh := ArrayMesh.new()
+	rmesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, rarr)
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = rmesh
+	mm.instance_count = 900
+	for i in 900:
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(randf() * 32.0, randf() * 18.0, randf() * 32.0)))
+
+	rain_mat = ShaderMaterial.new()
+	rain_mat.shader = SHADER_RAIN
+	rain_mat.set_shader_parameter("rain_intensity", 0.0)
+	rain_mat.set_shader_parameter("wind_vec", _wind_dir)
+
+	rain = MultiMeshInstance3D.new()
+	rain.multimesh = mm
+	rain.material_override = rain_mat
 	rain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	rain.extra_cull_margin = 16384
 	rain.visible = false
 	world.add_child(rain)
+
+## Ambient sunlit pollen motes by day, softly glowing fireflies at dusk & night (single GPU-wrapped MultiMesh)
+func _build_motes() -> void:
+	var mv := PackedVector3Array([
+		Vector3(-.048, -.048, 0.0), Vector3(.048, -.048, 0.0), Vector3(.048, .048, 0.0),
+		Vector3(-.048, -.048, 0.0), Vector3(.048, .048, 0.0), Vector3(-.048, .048, 0.0),
+	])
+	var muv := PackedVector2Array([
+		Vector2(0, 1), Vector2(1, 1), Vector2(1, 0),
+		Vector2(0, 1), Vector2(1, 0), Vector2(0, 0),
+	])
+	var marr := []
+	marr.resize(Mesh.ARRAY_MAX)
+	marr[Mesh.ARRAY_VERTEX] = mv
+	marr[Mesh.ARRAY_TEX_UV] = muv
+	var mmesh := ArrayMesh.new()
+	mmesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, marr)
+
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.mesh = mmesh
+	mm.instance_count = 144
+	for i in 144:
+		mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(randf() * 28.0, randf() * 6.5, randf() * 28.0)))
+
+	mote_mat = ShaderMaterial.new()
+	mote_mat.shader = SHADER_MOTES
+	mote_mat.set_shader_parameter("night_mix", 0.0)
+	mote_mat.set_shader_parameter("mote_alpha", 0.65)
+	mote_mat.set_shader_parameter("wind_dir", _wind_dir)
+
+	motes = MultiMeshInstance3D.new()
+	motes.multimesh = mm
+	motes.material_override = mote_mat
+	motes.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	motes.extra_cull_margin = 16384
+	world.add_child(motes)
 
 # ---------------- bits: small lit fragments for dust, blood, water, leaves and eggshell; and rings on water ----------------
 func _build_bits() -> void:
@@ -735,7 +1093,7 @@ func show_prints() -> void:
 		if sim.in_water(x, y): continue
 		var h := height_at(x, y)
 		var upv := Vector3(height_at(x - 2, y) - height_at(x + 2, y), 4 * M, height_at(x, y - 2) - height_at(x, y + 2)).normalized()
-		var z := maxf(.13, L * M * .085)
+		var z := maxf(.14, L * M * .092)
 		var bs := Basis(Quaternion(Vector3.UP, upv)) * Basis(Vector3.UP, -a).scaled(Vector3(z, 1, z))
 		mi.multimesh.set_instance_transform(c_, Transform3D(bs, Vector3(x * M, h + .035, y * M)))
 		var col: Color = SCENT[sim.scent_of(e)]
@@ -998,6 +1356,7 @@ func draw_ent(e: Ent, t: float, dt: float) -> void:
 	v.transform = Transform3D(Basis.from_euler(Vector3(roll, -e.dir, pitch)).scaled(Vector3.ONE * e.scale), Vector3(e.x * M, vy + e.hop, e.y * M))
 	if r.prey: r.prey.visible = e.carrying
 	if posed: Models.pose_rig(r, t, (2.0 if e.running else 1.0) if e.moving and sim.mode == "play" else 0.0, e.id, o if o.size() == 9 else _rest9)
+
 # ---------------- hatching ----------------
 func start_hatch() -> void:
 	var p := sim.p
@@ -1026,40 +1385,98 @@ func step_hatch(dt: float) -> void:
 		egg.group.queue_free()
 		egg = null
 
-# ---------------- light ----------------
+# ---------------- light & atmosphere ----------------
 func _scene_light(dt: float) -> void:
 	var f := fmod(sim.time, Sim.DAY) / Sim.DAY
 	var el := sin((f - .25) / .5 * PI)
 	var day01 := clampf(el * 2.2 + .25, 0, 1)
-	var warm := clampf(1 - absf(el) * 3.5, 0, 1)
+	var night := 1.0 - day01
+	var warm := clampf(1.0 - absf(el) * 3.4, 0, 1)
+	var is_dawn := f < 0.5
 	wet_k += ((1.0 if sim.raining() else 0.0) - wet_k) * minf(1, dt * .8)
 	var storm := wet_k
-	var top := Color("#0d1830").lerp(Color("#4f8ec0"), day01).lerp(Color("#3a2c48"), warm * .5).lerp(Color("#4a5560"), storm * .7 * day01)
-	var hor := Color("#22324a").lerp(Color("#d6e2d6"), day01).lerp(Color("#e48a52"), warm * .75).lerp(Color("#7a848a"), storm * .7 * day01)
+
+	# Biome-aware atmospheric valley mist (thicker in swamps & near water)
+	var px_tile := clampi(int(sim.p.x / T), 0, W - 1)
+	var py_tile := clampi(int(sim.p.y / T), 0, H - 1)
+	var biome_now := sim.w.t[py_tile * W + px_tile] if sim.w else WorldGen.FERN
+	var want_mist := 1.0 if biome_now == WorldGen.SWAMP else (0.55 if biome_now == WorldGen.MUD or biome_now == WorldGen.SHALLOW else (0.28 if biome_now == WorldGen.FOREST else 0.0))
+	mist_k += (want_mist - mist_k) * minf(1, dt * .7)
+
+	# Dawn (misty amber) vs Noon (warm sunlit azure) vs Dusk (crimson-amber) vs Night (silvery indigo)
+	var warm_top := Color("#466488") if is_dawn else Color("#2f2348")
+	var warm_hor := Color("#f2b072") if is_dawn else Color("#df6d44")
+	var top := Color("#0a1428").lerp(Color("#3e7fc0"), day01).lerp(warm_top, warm * .62).lerp(Color("#44505b"), storm * .72 * (0.35 + 0.65 * day01))
+	var hor := Color("#1c2d48").lerp(Color("#d4e4da"), day01).lerp(warm_hor, warm * .82).lerp(Color("#768289"), storm * .72 * (0.35 + 0.65 * day01))
 	sky_mat.sky_top_color = top
 	sky_mat.sky_horizon_color = hor
 	sky_mat.ground_horizon_color = hor
-	sky_mat.ground_bottom_color = hor.darkened(.5)
-	env.fog_light_color = hor
-	env.fog_density = lerpf(.0068, .0036, day01) + storm * .004 + (.0006 if sim.p.crouch else 0.0)
+	sky_mat.ground_bottom_color = hor.darkened(.52)
+
+	env.fog_light_color = hor.lerp(Color("#c6d6cd"), mist_k * 0.25 * day01)
+	var dawn_mist := 0.0012 * warm if is_dawn else 0.0005 * warm
+	env.fog_density = lerpf(.0062, .0034, day01) + storm * .0046 + mist_k * .0022 + dawn_mist + (.0006 if sim.p.crouch else 0.0)
+	env.fog_sun_scatter = clampf((day01 * 0.28 + warm * 0.48) * (1.0 - storm * 0.78), 0.0, 0.72)
+
 	var az := f * TAU - PI / 2
 	var sd := Vector3(cos(az) * cos(asin(clampf(el, -1, 1))), el, .35).normalized()
-	var night := 1 - day01
 	sun.look_at_from_position(Vector3.ZERO, -Vector3(sd.x, maxf(.1, sd.y), sd.z), Vector3.UP)
-	sun.light_energy = maxf(0, el) * 1.6 * (1 - storm * .65)
-	sun.light_color = Color("#ffc890") if warm > .3 else Color("#fff1d6")
+	sun.light_energy = maxf(0, el) * 1.65 * (1.0 - storm * .68)
+	var warm_sun := Color("#ffd296") if is_dawn else Color("#ffab66")
+	sun.light_color = Color("#fff4dd").lerp(warm_sun, warm * 0.92)
 	sun.visible = el > -.05
-	sky_mat.sun_curve = .1
+	sky_mat.sun_curve = .12
+
 	moon.look_at_from_position(Vector3.ZERO, Vector3(sd.x * 100, -80, sd.z * 100).normalized(), Vector3.UP)
-	moon.light_energy = night * .55 * (1 - storm * .6)
+	moon.light_energy = night * .62 * (1.0 - storm * .6)
 	var P := cam.global_position
-	moon_disc.position = P + Vector3(-sd.x * 480, maxf(60, -sd.y * 480), -sd.z * 480)
-	(moon_disc.material_override as StandardMaterial3D).albedo_color.a = night * (1 - storm)
-	env.ambient_light_color = hor.lerp(Color("#8ea6d8") if night > .5 else Color.WHITE, .35)
-	env.ambient_light_energy = .46 + day01 * .68
-	(stars.material_override as StandardMaterial3D).albedo_color.a = clampf(night * 2 - 1, 0, 1) * (1 - storm)
-	stars.position = P
-	env.tonemap_exposure = lerpf(1.6, 1.0, day01)
+	if moon_disc:
+		moon_disc.position = P + Vector3(-sd.x * 480, maxf(65, -sd.y * 480), -sd.z * 480)
+		var moon_a := smoothstep(0.35, 0.78, night) * (1.0 - storm * 0.85)
+		(moon_disc.material_override as StandardMaterial3D).albedo_color.a = moon_a
+		moon_disc.visible = moon_a > 0.01
+
+	env.ambient_light_color = hor.lerp(Color("#8ca8de") if night > .5 else Color("#fffaf0"), .35)
+	env.ambient_light_energy = .44 + day01 * .62
+
+	# Stars stay completely hidden during dusk/day and fade in cleanly only after deep twilight (night > 0.58)
+	if stars:
+		var star_a := smoothstep(0.58, 0.88, night) * (1.0 - storm * 0.9)
+		(stars.material_override as StandardMaterial3D).albedo_color.a = star_a
+		stars.visible = star_a > 0.005
+		stars.position = P
+
+	env.tonemap_exposure = lerpf(1.42, 1.06, day01)
+
+	# Drive custom environment shaders smoothly from live weather & time-of-day
+	var wind_ang := sim.wind * 0.75 + 0.65
+	_wind_dir = Vector2(cos(wind_ang), sin(wind_ang))
+	var wind_pow := 0.30 + (0.5 + 0.5 * sin(sim.wind * 2.3)) * 0.28 + storm * 1.15
+	if water_mat:
+		water_mat.set_shader_parameter("sky_horizon", hor)
+		water_mat.set_shader_parameter("sky_top", top)
+		water_mat.set_shader_parameter("wind_chop", clampf(0.25 + wind_pow * 0.65, 0.15, 1.8))
+		water_mat.set_shader_parameter("wind_dir", _wind_dir)
+	if terrain_mat:
+		terrain_mat.set_shader_parameter("wetness", storm)
+	if fern_mat:
+		fern_mat.set_shader_parameter("wind_strength", wind_pow * 0.95)
+		fern_mat.set_shader_parameter("wind_dir", _wind_dir)
+		fern_mat.set_shader_parameter("wetness", storm)
+		fern_mat.set_shader_parameter("sun_tint", sun.light_color.lerp(Color("#7ea83e"), 0.55))
+	if grass_mat:
+		grass_mat.set_shader_parameter("wind_strength", wind_pow * 1.15)
+		grass_mat.set_shader_parameter("wind_dir", _wind_dir)
+		grass_mat.set_shader_parameter("wetness", storm)
+		grass_mat.set_shader_parameter("sun_tint", sun.light_color.lerp(Color("#88ae46"), 0.5))
+	if mote_mat and motes:
+		var firefly_mix := smoothstep(0.32, 0.76, night)
+		var lush_biome := 1.0 if biome_now in [WorldGen.FERN, WorldGen.FOREST, WorldGen.SWAMP] else (0.45 if biome_now in [WorldGen.FLATS, WorldGen.MUD] else 0.15)
+		var ma := lush_biome * (1.0 - storm * 0.88) * (0.55 + 0.45 * firefly_mix)
+		mote_mat.set_shader_parameter("night_mix", firefly_mix)
+		mote_mat.set_shader_parameter("mote_alpha", ma)
+		mote_mat.set_shader_parameter("wind_dir", _wind_dir)
+		motes.visible = ma > 0.02
 
 # ---------------- each frame ----------------
 func render(t: float, dt: float) -> void:
@@ -1090,18 +1507,71 @@ func render(t: float, dt: float) -> void:
 		var at := jaw.to_global(Vector3(u.hl * .8, -u.hh * .55, 0))
 		at.y -= Lm * .12
 		cp = cp.lerp(at, held_k)
-	if sim.shake > 0 and not reduced:
-		cp.x += (randf() - .5) * sim.shake * .06
-		cp.y += (randf() - .5) * sim.shake * .06
-	var pt := clampf(p.pitch + chew, -1.45, 1.45)
+
+	# Smooth first-person strike camera cue (bite / claw / tail)
+	var atk_fwd := 0.0
+	var atk_pitch := 0.0
+	var atk_yaw := 0.0
+	var atk_roll := 0.0
+	var atk_fov := 0.0
+	if _atk_t > 0.0:
+		_atk_t += dt
+		if _atk_t >= _atk_dur:
+			_atk_t = 0.0
+		else:
+			var u := clampf(_atk_t / _atk_dur, 0.0, 1.0)
+			var k_red := 0.22 if reduced else 1.0
+			# Anticipation (0..0.22) -> snappy lunge peak (0.22..0.46) -> smooth eased follow-through (0.46..1.0)
+			var env_a := -sin(u / 0.22 * PI) * 0.28 if u < 0.22 else (sin((u - 0.22) / 0.78 * PI) * pow(1.0 - (u - 0.22) / 0.78, 0.55))
+			match _atk_kind:
+				"bite":
+					atk_fwd = env_a * clampf(Lm * 0.075, 0.04, 0.34) * k_red
+					atk_pitch = -env_a * 0.068 * k_red
+					atk_fov = -maxf(0.0, env_a) * 3.6 * (0.0 if reduced else 1.0)
+				"claw":
+					atk_fwd = env_a * clampf(Lm * 0.045, 0.025, 0.20) * k_red
+					atk_roll = env_a * 0.095 * k_red
+					atk_yaw = env_a * 0.065 * k_red
+					atk_pitch = -env_a * 0.025 * k_red
+				"tail":
+					atk_yaw = env_a * 0.135 * k_red
+					atk_roll = -env_a * 0.11 * k_red
+					atk_fwd = -maxf(0.0, env_a) * clampf(Lm * 0.03, 0.02, 0.14) * k_red
+
+	# Trauma-squared smooth multi-frequency sine camera shake (replaces harsh randf static)
+	trauma = maxf(0.0, trauma - dt * 1.65)
+	_shake_t += dt
+	var eff_trauma := clampf(maxf(trauma, sim.shake * 0.85), 0.0, 1.0)
+	var shake_mag := eff_trauma * eff_trauma
+	var sh_pitch := 0.0
+	var sh_yaw := 0.0
+	var sh_roll := 0.0
+	if shake_mag > 0.0001 and not reduced:
+		var sx := sin(_shake_t * 29.0) * 0.6 + sin(_shake_t * 43.0) * 0.4
+		var sy := sin(_shake_t * 37.0 + 1.3) * 0.6 + sin(_shake_t * 53.0) * 0.4
+		var sr := sin(_shake_t * 23.0 + 2.7)
+		var pos_amp := clampf(Lm * 0.042, 0.022, 0.15) * shake_mag
+		cp.x += sx * pos_amp
+		cp.y += sy * pos_amp
+		sh_pitch = sy * 0.024 * shake_mag
+		sh_yaw = sx * 0.020 * shake_mag
+		sh_roll = sr * 0.040 * shake_mag
+
+	var yaw_eff := p.yaw + atk_yaw + sh_yaw
+	var pt := clampf(p.pitch + chew + atk_pitch + sh_pitch, -1.45, 1.45)
 	var cpt := cos(pt)
-	cam.look_at_from_position(cp, cp + Vector3(cos(p.yaw) * cpt, sin(pt), sin(p.yaw) * cpt), Vector3.UP)
+	var look_dir := Vector3(cos(yaw_eff) * cpt, sin(pt), sin(yaw_eff) * cpt)
+	if absf(atk_fwd) > 0.0001:
+		cp += Vector3(cos(p.yaw), 0.0, sin(p.yaw)) * atk_fwd
+	cam.look_at_from_position(cp, cp + look_dir, Vector3.UP)
 	var sway := sin(t * 5) * .012 if p.winded and not reduced else 0.0
-	if (sim.roll or sway) and not reduced: cam.rotate_object_local(Vector3(0, 0, 1), sim.roll + sway)
-	var want := 75.0 + (4.0 if p.sprint and not reduced else 0.0) - sim.punch * 6
+	var tot_roll := (sim.roll + sway + sh_roll + atk_roll) if not reduced else (atk_roll)
+	if absf(tot_roll) > 0.0001: cam.rotate_object_local(Vector3(0, 0, 1), tot_roll)
+	var want := 75.0 + (4.0 if p.sprint and not reduced else 0.0) - (sim.punch * 6.0 if not reduced else 0.0) + atk_fov
 	fov += (want - fov) * minf(1, dt * 14)
 	cam.fov = fov
-	for i in chunks.size(): chunks[i].visible = chunk_c[i].distance_to(Vector2(cp.x, cp.z)) < 230
+
+	for i in chunks.size(): chunks[i].visible = chunk_c[i].distance_to(Vector2(cp.x, cp.z)) < _chunk_dist
 	var ev: Array[Node3D] = nest_view.get_meta("eggs")
 	for i in ev.size(): ev[i].visible = i < int(sim.F.get("eggs", 0))
 	mouthful.visible = p.meat > 0
@@ -1109,17 +1579,40 @@ func render(t: float, dt: float) -> void:
 		mouthful.position = Vector3(0, -.3, -.62)
 		mouthful.scale = Vector3.ONE * .62
 		mouthful.rotation.y = .3 + (sin(p.bob) * .06 if p.moving else 0.0)
+
 	frame_n += 1
-	for e in sim.ents: draw_ent(e, t, dt)
+	# Amortize mass new animal instantiations (up to MAX_SPAWNS_PER_FRAME closest per frame) to eliminate herd pop-in hitches
+	var pending: Array = []
+	for e in sim.ents:
+		if e.dead:
+			drop_view(e)
+		elif e.view != null:
+			draw_ent(e, t, dt)
+		else:
+			var d := Sim.dist(e, p)
+			var vd: float = e.S.get("view", 900.0) if not e.S.is_empty() else 900.0
+			if d <= vd:
+				pending.append([d, e])
+	if not pending.is_empty():
+		if pending.size() > MAX_SPAWNS_PER_FRAME:
+			pending.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+		var lim := mini(pending.size(), MAX_SPAWNS_PER_FRAME)
+		for i in lim:
+			draw_ent(pending[i][1] as Ent, t, dt)
+
 	_scene_light(dt)
 	var so := clampf((sim.sniff_t - sim.time) / 3, 0, 1) * .95
-	sniff_mat.albedo_color.a = so
-	sniff_mi.position.y = maxf(0, 9 - (sim.sniff_t - sim.time)) * .03
-	sniff_mi.visible = so > .01
-	rain.visible = wet_k > .05
-	if rain.visible:
-		(rain.material_override as StandardMaterial3D).albedo_color.a = wet_k * .6
-		rain.position = Vector3(cp.x, cp.y - fmod(t * 25, 10), cp.z)
+	if sniff_mat:
+		sniff_mat.set_shader_parameter("opacity", so)
+		sniff_mat.set_shader_parameter("wind_dir", _wind_dir)
+	if sniff_mi:
+		sniff_mi.position.y = maxf(0, 9 - (sim.sniff_t - sim.time)) * .025
+		sniff_mi.visible = so > .01
+	if rain:
+		rain.visible = wet_k > .03
+		if rain.visible and rain_mat:
+			rain_mat.set_shader_parameter("rain_intensity", wet_k)
+			rain_mat.set_shader_parameter("wind_vec", _wind_dir * (0.9 + wet_k * 0.9))
 	for k: String in prints:
 		var mi: MultiMeshInstance3D = prints[k]
 		(mi.material_override as StandardMaterial3D).albedo_color.a = so

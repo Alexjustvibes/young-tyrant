@@ -95,6 +95,7 @@ var call_t := 3.0
 var interest := 0.0
 var rival := 0.0
 var met := false
+var woo_tier := 0
 
 # family life
 var job := ""
