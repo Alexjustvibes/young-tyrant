@@ -24,8 +24,8 @@ static func goal_label(id: String, F: Dictionary) -> String:
 		"play": return "Play fight with your siblings" if F.get("sibs", 0) else "Play fight with your mother"
 		"night": return "Stay in the nest at night"
 		"claw":
-			if F.get("claw", 0): return "Use your new claw attack"
-			return "Play fight a sibling to learn to claw" if F.get("sibs", 0) else "Catch small prey to learn to claw"
+			if F.get("claw", 0): return "Use your new headbutt"
+			return "Play fight a sibling to learn to headbutt" if F.get("sibs", 0) else "Catch small prey to learn to headbutt"
 		"stalk": return "Stalk prey and strike unseen"
 		"hunt": return "Hunt your own prey"
 		"mate": return "Win a mate"
@@ -57,7 +57,7 @@ static func rex_hp(s: float) -> float: return maxf(45.0, 620.0 * pow(s, 1.2))
 static func rex_bite(s: float) -> float: return 55.0 * pow(s, 1.1)
 const ATK := {
 	bite = { cd = 0.8,  sta = 8.0,  reach = 1.0,  arc = 0.55, dmg = 1.0,  bleed = 0.25 },
-	claw = { cd = 0.45, sta = 5.0,  reach = 0.85, arc = 0.9,  dmg = 0.5,  bleed = 0.7 },
+	claw = { cd = 0.7,  sta = 7.0,  reach = 0.95, arc = 0.75, dmg = 0.6,  bleed = 0.0 },   # the headbutt. It was a claw swipe once: saved games still know it by that name
 	tail = { cd = 1.3,  sta = 13.0, reach = 1.25, arc = 1.5,  dmg = 0.55, bleed = 0.0, knock = 1.0 },
 }
 # hp: a full-sized one. front: share of damage that gets through from the front (horns, frill, armour), hide: from anywhere.

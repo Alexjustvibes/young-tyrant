@@ -143,3 +143,5 @@ var ap := PackedFloat32Array()   # its pose, eased toward what it is doing
 var rig: RefCounted = null        # the view's moving parts (Models.Rig)
 var depth := -0.75
 var fall_t := -1.0
+var voice_t := -99.0   # when it last called out: its mouth opens
+var roar_t := -99.0

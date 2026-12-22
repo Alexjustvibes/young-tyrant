@@ -4,3 +4,5 @@ node_modules/
 *.log
 .claude/settings.local.json
 .claude/launch.json
+# Blender keeps the previous save under this name
+*.blend1

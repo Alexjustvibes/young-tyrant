@@ -82,6 +82,7 @@ func _ready() -> void:
 	cam.far = 700
 	add_child(cam)
 	cam.current = true
+	RexRig.ready()   # loaded now, so the first one to walk into view does not cost a hitch
 	mouthful = Models.build_prop("meat")
 	mouthful.visible = false
 	cam.add_child(mouthful)
@@ -150,9 +151,9 @@ func trigger_attack(kind: String) -> void:
 		"bite":
 			_atk_dur = 0.28
 			add_trauma(0.28)
-		"claw":
-			_atk_dur = 0.30
-			add_trauma(0.22)
+		"claw":   # the headbutt
+			_atk_dur = 0.34
+			add_trauma(0.30)
 		"tail":
 			_atk_dur = 0.38
 			add_trauma(0.32)
@@ -1195,14 +1196,19 @@ func build_places() -> void:
 				for i in 3: Models.part(Models.geo("box"), Models.mat("#2c1f14"), .9, .04, .1, 1.4, .1, -.35 + i * .35, m)
 
 # ---------------- animals: built when they come within view distance, dropped when they leave ----------------
+func _build(S: Dictionary, o: Dictionary) -> Node3D:
+	if S.shape == "rex" and RexRig.ready(): return RexRig.build(S.sz * M, o)
+	return Models.build_animal(S.shape, S.sz * M, o)
+
 func view_for(e: Ent) -> Node3D:
 	if e.view: return e.view
 	if e.sp == "carcass":
 		if e.of.has("col") and e.meat > e.max_meat * .45:   # still whole: the animal itself, on its side, torn open
 			var S: Dictionary = Species.ALL[e.of.sp]
 			var col: String = e.of.col if e.of.col != "" else S.col
-			e.view = Models.build_animal(S.shape, S.sz * M, { col = col, pat = S.pat, milky = e.of.get("milky", false) })
-			Models.pose_rig(e.view.get_meta("rig"), 0, 0, 0, _p9(0, 0, 0, -.1, 0, -.2, .4, 0, 0))
+			e.view = _build(S, { col = col, pat = S.pat, milky = e.of.get("milky", false), scale = e.of.get("scale", 1.0) })
+			if e.view.get_meta("rig") is RexRig: e.view.set_meta("limp", true)
+			else: Models.pose_rig(e.view.get_meta("rig"), 0, 0, 0, _p9(0, 0, 0, -.1, 0, -.2, .4, 0, 0))
 			var L: float = S.sz * M
 			var u := Models.u_of(e.view)
 			if u.has("body") and not u.fish:
@@ -1214,7 +1220,7 @@ func view_for(e: Ent) -> Node3D:
 	else:
 		var S := e.S
 		var col: String = e.col if e.col != "" else S.col
-		e.view = Models.build_animal(S.shape, S.sz * M, { col = col, pat = S.pat, milky = e.milky })
+		e.view = _build(S, { col = col, pat = S.pat, milky = e.milky, scale = e.scale })
 		if e.tag == "mother":
 			var u := Models.u_of(e.view)
 			var pr := Models.build_prey(S.sz * M * .12)
@@ -1224,6 +1230,7 @@ func view_for(e: Ent) -> Node3D:
 			(e.view.get_meta("rig") as Models.Rig).prey = pr
 	e.rig = e.view.get_meta("rig", null)
 	world.add_child(e.view)
+	if e.view.has_meta("limp"): (e.rig as RexRig).lie()
 	return e.view
 
 func drop_view(e: Ent) -> void:
@@ -1350,6 +1357,12 @@ func draw_ent(e: Ent, t: float, dt: float) -> void:
 	# far animals change their pose less often; they are small on screen
 	var every := 1 if d < 280 else (2 if d < 560 else 4)
 	var posed := (frame_n + e.id) % every == 0
+	if r is RexRig:
+		var rex := r as RexRig
+		if posed: rex.drive(e, sim.time, Vector2(sim.p.x, sim.p.y), 0.0 if sim.mode == "pause" else dt * every)
+		v.transform = Transform3D(Basis.from_euler(Vector3(rex.roll, -e.dir, 0)).scaled(Vector3.ONE * e.scale), Vector3(e.x * M, y + e.hop, e.y * M))
+		if r.prey: r.prey.visible = e.carrying
+		return
 	var o := e.ap
 	if posed and not r.fish: o = auto_pose(e, r, t, dt * every)
 	var roll := o[Models.PROLL] if o.size() == 9 else 0.0
@@ -1508,7 +1521,7 @@ func render(t: float, dt: float) -> void:
 		at.y -= Lm * .12
 		cp = cp.lerp(at, held_k)
 
-	# Smooth first-person strike camera cue (bite / claw / tail)
+	# Smooth first-person strike camera cue (bite / headbutt / tail)
 	var atk_fwd := 0.0
 	var atk_pitch := 0.0
 	var atk_yaw := 0.0
@@ -1529,10 +1542,9 @@ func render(t: float, dt: float) -> void:
 					atk_pitch = -env_a * 0.068 * k_red
 					atk_fov = -maxf(0.0, env_a) * 3.6 * (0.0 if reduced else 1.0)
 				"claw":
-					atk_fwd = env_a * clampf(Lm * 0.045, 0.025, 0.20) * k_red
-					atk_roll = env_a * 0.095 * k_red
-					atk_yaw = env_a * 0.065 * k_red
-					atk_pitch = -env_a * 0.025 * k_red
+					atk_fwd = env_a * clampf(Lm * 0.085, 0.045, 0.38) * k_red   # chin tucked, the whole body behind it
+					atk_pitch = -env_a * 0.15 * k_red
+					atk_roll = env_a * 0.03 * k_red
 				"tail":
 					atk_yaw = env_a * 0.135 * k_red
 					atk_roll = -env_a * 0.11 * k_red

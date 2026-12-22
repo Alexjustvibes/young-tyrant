@@ -175,6 +175,9 @@ func pan_for(e: Variant) -> Array:
 	return [sin(ra), cos(ra) < -0.25]
 func say(kind: String, e: Variant, vol: float = 1.0) -> void:
 	if e == null or (e is Ent and e.dead): return
+	if e is Ent and kind in ["roar", "growl", "mother", "boom", "chirp"]:
+		e.voice_t = time
+		if kind == "roar": e.roar_t = time
 	var d := dist(e, p)
 	var v := vol * pow(clampf(1.0 - d / 620.0, 0, 1), 1.3)
 	if v > 0.02:
@@ -1296,7 +1299,7 @@ func attack(kind: String) -> void:
 	if not knows(kind):
 		if time > not_yet:
 			not_yet = time + 6
-			if kind == "claw": toast("Play fight with a sibling to learn this." if F.stage else "You are too young to use your claws.")
+			if kind == "claw": toast("Play fight with a sibling to learn this." if F.stage else "You are too young to headbutt.")
 			else: toast("You will learn to use your tail when you are older.")
 		return
 	if p.busy != null: return
@@ -1319,7 +1322,7 @@ func attack(kind: String) -> void:
 	if kind == "bite":
 		p.lunge = 0.16; punch = 1; ui.fx("jaws"); ui.play("bite", 0, 0.8)
 	if kind == "claw":
-		ui.fx("claws"); ui.play("claw", 0, 0.85); ui.play("whoosh", 0, 0.55)
+		p.lunge = 0.14; punch = 0.8; ui.fx("butt"); ui.play("claw", 0, 0.85); ui.play("whoosh", 0, 0.45)
 	if kind == "tail":
 		roll = 0.16 * (-1 if chance(0.5) else 1)
 		ui.play("tail", 0, 0.95, true)
@@ -1408,9 +1411,13 @@ func hit_ent(e: Ent, kind: String, sneaking: bool, tired: float) -> void:
 			e.y = y
 		e.mv = null
 		e.stun = time + 0.8
-	if kind == "claw" and size_of(e) < p_size() * 0.6:
+	if kind == "claw" and size_of(e) < p_size() * 0.8:   # a headbutt draws no blood, but it staggers anything smaller
 		e.mv = null
-		e.stun = time + 0.4
+		e.stun = time + 0.55
+		var a := ang_to(p, e)
+		if can_walk(e, e.x + cos(a) * 5, e.y + sin(a) * 5):
+			e.x += cos(a) * 5
+			e.y += sin(a) * 5
 	if ambush and S.sz >= 4 and not swims(e):
 		if not F.get("told_ambush", 0):
 			F.told_ambush = 1
@@ -1535,9 +1542,9 @@ func in_fight() -> bool:
 func learn_claw() -> void:
 	if F.claw: return
 	F.claw = 1
-	toast("You have learned to claw. Press %s." % ui.key_name("claw"))
+	toast("You have learned to headbutt. Press %s." % ui.key_name("claw"))
 	ui.play("grow", 0, 0.7)
-	log_event("Learned to use your claws on day %d." % day(), true)
+	log_event("Learned to headbutt on day %d." % day(), true)
 
 # =============== play fights ===============
 func start_play(s: Ent) -> void:
@@ -1546,7 +1553,7 @@ func start_play(s: Ent) -> void:
 	set_do(s, "", 0)
 	s.job = "play"; s.nip = null; s.nip_t = time + 1.6
 	say("chirp", s, 1)
-	if stage() == 1 and not F.claw: toast("It hooks at you with its claws. Nip it three times (%s) to learn how." % ui.key_name("bite"))
+	if stage() == 1 and not F.claw: toast("It butts at you with its head. Nip it three times (%s) to learn how." % ui.key_name("bite"))
 	else: toast("Play fight: nip it three times (%s) to win." % ui.key_name("bite"))
 func play_hit() -> void:
 	var g: Dictionary = play_fight

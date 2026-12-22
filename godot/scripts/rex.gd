@@ -1,0 +1,234 @@
+class_name RexRig
+extends Models.Rig
+## The feathered tyrannosaur: a skinned model with recorded clips, unlike the other animals, which are
+## built and posed from code. It chooses its clip from what the simulation says the animal is doing.
+## Made by blender/scripts/export_rex_game.py. The model is 12 m long and faces +x, like the others.
+
+const DIR := "res://assets/creatures/tyrant/"
+const LENGTH := 12.0
+const LOOPS := ["idle", "walk", "run", "stalk", "crouch", "rest", "drink", "eat"]
+const STRIDE := { walk = 2.0, run = 6.5, stalk = 1.1 }                    # metres a second at full size and normal speed
+const IMPACT := { bite = 14 / 24.0, tail_swipe = 15 / 24.0, headbutt = 16 / 24.0 }   # when each blow lands in its clip
+const FEATHERS_SEEN := 110.0   # metres; past this the painted skin underneath is enough
+
+static var enabled := true     # off: the old block-built rex, to compare
+static var _scene: PackedScene
+static var _mats: Dictionary = {}
+
+var skel: Skeleton3D
+var ap: AnimationPlayer
+var clip := ""
+var roll := 0.0
+var _mv: Variant = null
+var _nip: Variant = null
+var _busy := 0.0          # seconds left of a clip that plays once
+var _voice := -99.0
+var _rammed := false
+var _at := Vector2.INF
+var _v := 0.0
+var _look := 0.0
+var _gape := 0.0
+var _neck: Array[int] = []
+var _jaw := -1
+
+static func ready() -> bool:
+	if not enabled: return false
+	if _scene == null and ResourceLoader.exists(DIR + "tyrant.glb"):
+		_scene = load(DIR + "tyrant.glb")
+		var n := _scene.instantiate()
+		var a: AnimationPlayer = n.get_node("AnimationPlayer")
+		for c: String in LOOPS: a.get_animation(c).loop_mode = Animation.LOOP_LINEAR
+		n.free()
+	return _scene != null
+
+## The painted colours are one scheme; each animal's own colour only leans it warmer, paler or darker.
+static func _tint(col: String) -> Color:
+	var c := Color(col).srgb_to_linear()
+	var base := Color("#5a4a3a").srgb_to_linear()
+	return Color(clampf(lerpf(1, c.r / base.r, .22), .8, 1.3), clampf(lerpf(1, c.g / base.g, .22), .8, 1.3), clampf(lerpf(1, c.b / base.b, .22), .8, 1.3)).linear_to_srgb() * Color(.90, .86, .79)   # the game's light is stronger than the studio the colours were picked in
+
+static func _mat(kind: String, tint := Color.WHITE) -> StandardMaterial3D:
+	var key := kind + tint.to_html()
+	if _mats.has(key): return _mats[key]
+	var m := StandardMaterial3D.new()
+	m.albedo_color = tint
+	match kind:
+		"skin":
+			m.albedo_texture = load(DIR + "skin_colour.png")
+			m.normal_enabled = true
+			m.normal_texture = load(DIR + "skin_normal.png")
+			m.roughness = .68
+			m.metallic_specular = .35
+		"plain":
+			m.vertex_color_use_as_albedo = true
+			m.roughness = .45
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		"eyes", "eyes_blind":
+			m.albedo_texture = load(DIR + kind + ".png")
+			m.roughness = .15
+		"feathers":
+			m.albedo_texture = load(DIR + "feathers.png")
+			m.vertex_color_use_as_albedo = true
+			m.normal_enabled = true
+			m.normal_texture = load(DIR + "feathers_normal.png")
+			m.normal_scale = .7
+			m.roughness = .85
+			m.metallic_specular = .25
+			m.cull_mode = BaseMaterial3D.CULL_DISABLED
+			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+			m.alpha_scissor_threshold = .4
+			m.alpha_antialiasing_mode = BaseMaterial3D.ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE
+			m.alpha_antialiasing_edge = .3
+	_mats[key] = m
+	return m
+
+## L: body length in metres. o: { col, milky, scale }
+static func build(L: float, o: Dictionary) -> Node3D:
+	var root := Node3D.new()
+	var model: Node3D = _scene.instantiate()
+	model.scale = Vector3.ONE * (L / LENGTH)
+	root.add_child(model)
+	var r := RexRig.new()
+	r.skel = model.get_node("Rig/Skeleton3D")
+	r.ap = model.get_node("AnimationPlayer")
+	r.ap.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+	r.ap.deterministic = true
+	var tint := _tint(o.get("col", "#5a4a3a"))
+	var body: MeshInstance3D = r.skel.get_node("Body")
+	var coat: MeshInstance3D = r.skel.get_node("Feathers")
+	body.set_surface_override_material(0, _mat("skin", tint))
+	body.set_surface_override_material(1, _mat("plain"))
+	body.set_surface_override_material(2, _mat("eyes_blind" if o.get("milky", false) else "eyes"))
+	coat.set_surface_override_material(0, _mat("feathers", tint))
+	coat.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF   # the body under it already casts nearly the same shape
+	coat.visibility_range_end = maxf(25.0, FEATHERS_SEEN * float(o.get("scale", 1.0)))
+	coat.visibility_range_end_margin = 3.0
+	for b: String in ["neck1", "neck2", "head"]: r._neck.append(r.skel.find_bone(b))
+	r._jaw = r.skel.find_bone("jaw")
+	var k := L / LENGTH
+	r.H = 3.1 * k
+	r.body = r._mount("chest", Vector3(.9, 2.7, 0))
+	r.jaw = r._mount("jaw", Vector3(3.3, 3.66, 0))
+	r.head = r.jaw
+	# measurements in metres before the animal's own scale, the same words the block-built animals use
+	r.u = { L = L, H = r.H, hl = 1.8 * k, hh = 1.0 * k, bw = 1.22 * k, body = r.body, jaw = r.jaw, head = r.head, fish = false, quad = false }
+	root.set_meta("u", r.u)
+	root.set_meta("rig", r)
+	return root
+
+## A point that rides on a bone but keeps the animal's own axes: +x forward, +y up. Holds things in metres.
+func _mount(bone: String, at: Vector3) -> Node3D:
+	var hold := BoneAttachment3D.new()
+	skel.add_child(hold)
+	hold.bone_name = bone
+	var n := Node3D.new()
+	hold.add_child(n)
+	n.transform = skel.get_bone_global_rest(skel.find_bone(bone)).affine_inverse() * Transform3D(Basis().scaled(Vector3.ONE * (LENGTH / (Species.ALL.trex.sz * View.M))), at)
+	return n
+
+func _go(name: String, blend: float, speed := 1.0, from := -1.0) -> void:
+	if clip != name:
+		var phase := -1.0
+		if STRIDE.has(name) and STRIDE.has(clip): phase = fposmod(ap.current_animation_position / ap.current_animation_length, 1.0)   # change gait mid-step, not mid-air
+		clip = name
+		ap.play(name, blend)
+		if phase >= 0: ap.seek(phase * ap.current_animation_length)
+	if from >= 0: ap.seek(from)
+	ap.speed_scale = speed
+
+func _once(name: String, blend: float, speed := 1.0, from := 0.0) -> void:
+	clip = ""
+	_go(name, blend, speed, from)
+	_busy = (ap.current_animation_length - from) / speed - .1
+
+## A still body, for a carcass that is still whole.
+func lie() -> void:
+	_go("idle", 0, 1, 0)
+	ap.advance(0)
+	_turn(_jaw, Vector3.FORWARD, .35)
+	_turn(_neck[0], Vector3.FORWARD, .12)
+
+func _turn(bone: int, axis: Vector3, angle: float) -> void:
+	var up := skel.get_bone_global_pose(skel.get_bone_parent(bone)).basis.get_rotation_quaternion()
+	skel.set_bone_pose_rotation(bone, up.inverse() * Quaternion(axis, angle) * up * skel.get_bone_pose_rotation(bone))
+
+## Every frame the animal is drawn. now: simulation time, me: where the player is, dt: 0 while the game is paused.
+func drive(e: Ent, now: float, me: Vector2, dt: float) -> void:
+	if dt <= 0 and clip != "": return
+	var here := Vector2(e.x, e.y)
+	if dt > 0 and _at != Vector2.INF: _v = lerpf(_v, minf(here.distance_to(_at) / dt * View.M, 30.0), minf(1, dt * 8))
+	_at = here
+	_busy -= dt
+	var look := 0.0
+	var gape := 0.0
+	var tilt := 0.0
+	var to_me := clampf(Sim.wrap_angle(e.dir - atan2(me.y - e.y, me.x - e.x)), -1.1, 1.1)
+	var first := clip == ""
+	var speak := e.voice_t > now - 1.2
+	if speak: gape = .22 * clampf((e.voice_t + 1.2 - now) * 2, 0, 1)
+
+	if e.mv != null:
+		var mv: Dictionary = e.mv
+		var k: String = mv.m.k
+		var fresh: bool = _mv == null or not is_same(_mv, mv)
+		_mv = mv
+		if k == "charge":
+			if fresh: _rammed = false
+			if mv.ph == 0: _go("crouch", .25)
+			elif mv.hit and not _rammed:
+				_rammed = true
+				_once("headbutt", .08, 1.0, .5)
+			elif mv.ph == 1 and not _rammed: _gait(e, .15)
+			elif _busy <= 0: _go("idle", .3)
+		elif fresh:
+			var name := "tail_swipe" if k == "tail" else "bite"
+			_once(name, .12, float(IMPACT[name]) / (float(mv.m.wind) + float(mv.m.act) * .7))
+	elif e.nip != null:
+		if _nip == null or not is_same(_nip, e.nip): _once("headbutt", .12)
+		_nip = e.nip
+	elif e.stun > now:
+		_busy = 0
+		tilt = .3
+		_go("crouch", .15)
+	elif e.moving:
+		_busy = 0
+		_gait(e, .25)
+	elif _busy > 0: pass
+	elif e.roar_t > now - .6 and e.roar_t != _voice:
+		_voice = e.roar_t
+		_once("roar", .3, 1.0, .75)
+	elif e.state == "eat" or e.job == "eat": _go("eat", .45)
+	elif e.act == "rest" and e.state != "fight" and e.state != "confront": _go("rest", 1.1)
+	elif e.act == "drink" or e.act == "dig" or e.act == "sniff":
+		_go("drink", .6)
+		if e.act != "drink": look = sin(now * (5.0 if e.act == "dig" else 2.0) + e.id) * .3
+	elif e.creep or e.state == "stalk": _go("crouch", .5)
+	else:
+		_go("idle", .4, 1.6 if e.state == "fight" or e.state == "confront" or e.mood > 1 else 1.0)
+		if e.state == "confront" or e.mood > 1: gape = maxf(gape, .10 + .08 * sin(now * 1.7 + e.id))
+		elif e.act == "watch": look = sin(now * .45 + e.id) * .7
+	if e.mv == null:
+		_mv = null
+		if e.nip == null and (e.head_t > now or e.mood > 0) and _busy <= 0: look = to_me * (1.0 if e.head_t > now else .6)
+	if e.nip == null: _nip = null
+	if e.hurt_t > now - .22 and e.mv == null:
+		tilt = .1
+		gape = .3
+	if _busy > 0: gape = 0.0
+	if e.carrying: gape = .16
+	if first and clip in LOOPS: ap.seek(fposmod(e.id * .37, 1.0) * ap.current_animation_length)
+	ap.advance(dt)
+	var q := minf(1, dt * 6)
+	_look = lerpf(_look, look, q)
+	_gape = lerpf(_gape, gape, minf(1, dt * 10))
+	roll = lerpf(roll, tilt, minf(1, dt * 14))
+	if absf(_look) > .01:
+		for b in _neck: _turn(b, Vector3.UP, _look / 3)
+	if _gape > .01: _turn(_jaw, Vector3.FORWARD, _gape)
+
+## Walk, run or stalk, with the legs keeping pace with the ground. Small ones step quicker, as real ones do.
+func _gait(e: Ent, blend: float) -> void:
+	var s := maxf(.05, e.scale)
+	var quick := 1.0 / sqrt(s)
+	var name := "run" if e.running or _v > 4.2 * sqrt(s) else "stalk" if e.creep or e.state == "stalk" else "walk"
+	_go(name, blend, clampf(_v / (float(STRIDE[name]) * s), .35, 1.45 * quick))

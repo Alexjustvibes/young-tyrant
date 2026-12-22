@@ -583,13 +583,12 @@ func _render(kind: String) -> AudioStreamWAV:
 			noise(0.065, 0.08, 3900.0, 1.2, 0.22, "highpass")
 			_saturate(1.45)
 		"claw":
-			_noise_sweep(0.0, 0.19, 880.0, 2900.0, 0.85, 0.30, "bandpass", 0.02, 0.15)
-			_noise_sweep(0.09, 0.16, 2600.0, 950.0, 0.9, 0.22, "bandpass", 0.01, 0.08)
-			for i in 3:
-				var at := 0.028 + i * 0.026 + randf() * 0.008
-				noise(at, 0.036, 3600.0 + randf() * 1500.0, 1.5, 0.34, "highpass")
-				tone(at, 2500.0 - i * 260.0, 820.0, 0.032, 0.11, "sawtooth", 3200.0)
-			_saturate(1.25)
+			# the headbutt: a grunt of breath, then a dull knock of bone
+			_noise_sweep(0.0, 0.12, 420.0, 900.0, 0.8, 0.20, "bandpass", 0.02, 0.06)
+			tone(0.06, 118.0 + randf() * 14.0, 40.0, 0.20, 0.56, "sine")
+			tone(0.06, 310.0 + randf() * 40.0, 150.0, 0.05, 0.24, "triangle", 700.0)
+			noise(0.06, 0.05, 640.0 + randf() * 120.0, 1.2, 0.34, "bandpass")
+			_saturate(1.4)
 		"tail":
 			_noise_sweep(0.0, 0.26, 210.0, 620.0, 0.65, 0.36, "bandpass", 0.05, 0.18)
 			_noise_sweep(0.14, 0.28, 560.0, 150.0, 0.7, 0.34, "lowpass", 0.02, 0.12)

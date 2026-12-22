@@ -1358,24 +1358,16 @@ func _draw_fx_overlay(vs: Vector2, reduced: bool) -> void:
 					var inner_y: float = edge_y - side * (depth * (0.28 + 0.72 * arch) + tooth)
 					poly.append(Vector2(x, inner_y))
 				center.draw_colored_polygon(poly, Color(0.03, 0.02, 0.018, alpha))
-		"claws":
-			# Three crisp diagonal translucent pale-gold/terracotta slash streaks
-			var prog := 1.0 if reduced else clampf(u / 0.26, 0.0, 1.0)
-			var a := (0.36 if reduced else 0.78) * pow(fade, 0.85)
-			var span := minf(vs.x, vs.y) * 0.34
-			for idx: int in [-1, 0, 1]:
-				var off := Vector2(float(idx) * 26.0, float(idx) * 14.0)
-				var p0 := c + Vector2(-span * 0.65, -span * 0.45) + off
-				var p1 := c + Vector2(span * 0.65, span * 0.45) + off
-				var tip := p0.lerp(p1, prog)
-				var mid := p0.lerp(tip, 0.55) + Vector2(12.0, -10.0) * prog
-				var pts := PackedVector2Array()
-				for s in 9:
-					var t := float(s) / 8.0
-					var q := p0.lerp(mid, t).lerp(mid.lerp(tip, t), t)
-					pts.append(q)
-				center.draw_polyline(pts, Color(0.86, 0.34, 0.22, a * 0.55), 7.5, true)
-				center.draw_polyline(pts, Color(1.0, 0.88, 0.62, a), 3.0, true)
+		"butt":
+			# A blunt knock: a thick ring that opens out, with short cracks around it
+			var prog := 1.0 if reduced else clampf(u / 0.30, 0.0, 1.0)
+			var a := (0.30 if reduced else 0.66) * pow(fade, 0.9)
+			var r := minf(vs.x, vs.y) * lerpf(0.05, 0.20, 1.0 - pow(1.0 - prog, 2.0))
+			center.draw_arc(c, r, 0.0, TAU, 48, Color(0.86, 0.34, 0.22, a * 0.45), lerpf(16.0, 5.0, prog), true)
+			center.draw_arc(c, r, 0.0, TAU, 48, Color(1.0, 0.88, 0.62, a), 3.0, true)
+			for k: int in 8:
+				var d := Vector2.from_angle(TAU * (float(k) + 0.35 * float(k % 2)) / 8.0)
+				center.draw_line(c + d * r * 1.12, c + d * r * lerpf(1.2, 1.55, prog), Color(1.0, 0.88, 0.62, a * 0.8), 3.0, true)
 		"tail":
 			# Curved horizontal motion-arc sweep across lower-center
 			var prog := 1.0 if reduced else clampf(u / 0.30, 0.0, 1.0)
@@ -1401,7 +1393,7 @@ func _draw_center() -> void:
 
 	# Low-HP edge vignette
 	_draw_low_hp_vignette(vs, p.hp, reduced)
-	# Directional attack FX (jaws / claws / tail)
+	# Directional attack FX (jaws / headbutt / tail)
 	_draw_fx_overlay(vs, reduced)
 
 	# Subtle center aim dot with soft shadow
@@ -1665,8 +1657,8 @@ func build_keys(title_mode: bool, pad: bool) -> void:
 		[k.call("interact"), "Do what the prompt says: eat, drink, play, sleep, stare something down"],
 		[k.call("bite"), "Bite"],
 	]
-	if title_mode: rows.append([k.call("claw") + " " + k.call("tail"), "Claw (learned as a juvenile), tail swipe (subadult)"])
-	elif st >= 1: rows.append([k.call("claw"), "Claw" if F.get("claw", false) else "Claw (you have not learned it yet)"])
+	if title_mode: rows.append([k.call("claw") + " " + k.call("tail"), "Headbutt (learned as a juvenile), tail swipe (subadult)"])
+	elif st >= 1: rows.append([k.call("claw"), "Headbutt" if F.get("claw", false) else "Headbutt (you have not learned it yet)"])
 	if not title_mode and st >= 2: rows.append([k.call("tail"), "Tail swipe, hits what is behind you"])
 	rows.append([k.call("crouch"), "Crouch to hide, keep still to heal. In a fight: dodge (hold it to crouch)"] if pad else [k.call("crouch") + " " + k.call("dodge"), "Crouch to hide, keep still to heal. Space dodges"])
 	rows.append([k.call("sniff"), "Sniff: pink is a female, yellow food, blue water, red hunts you" if st >= 2 else "Sniff: yellow is food, blue water, red hunts you. Footprints show too"])
