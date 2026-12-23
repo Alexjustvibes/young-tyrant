@@ -533,6 +533,12 @@ func _render(kind: String) -> AudioStreamWAV:
 			_noise_sweep(0.0, 0.24, 210.0, 95.0, 0.9, 0.34, "lowpass", 0.008, 0.12)
 			noise(0.01, 0.09, 850.0 + randf() * 300.0, 1.2, 0.11, "bandpass")
 			_saturate(1.2)
+		"stepTitan":   # felt more than heard: the ground giving, then a long roll
+			tone(0.0, 54.0 + randf() * 5.0, 23.0, 0.75, 0.80, "sine")
+			tone(0.03, 88.0, 31.0, 0.30, 0.34, "sine")
+			_noise_sweep(0.0, 0.95, 150.0, 48.0, 0.8, 0.85, "lowpass", 0.012, 0.6)
+			noise(0.01, 0.12, 620.0 + randf() * 200.0, 1.0, 0.10, "bandpass")
+			_saturate(1.3)
 		"stepMid":
 			tone(0.0, 102.0 + randf() * 14.0, 44.0, 0.15, 0.30, "sine")
 			noise(0.0, 0.11, 560.0 + randf() * 180.0, 1.0, 0.19, "bandpass")

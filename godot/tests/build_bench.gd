@@ -21,6 +21,6 @@ func _initialize() -> void:
 	v._fern_tex()
 	print("  fern texture   %d ms" % (Time.get_ticks_msec() - t))
 	t = Time.get_ticks_msec()
-	Egg.shell_texture()
+	Egg.shell_pieces(.2, 13, 4)
 	print("  shell texture  %d ms" % (Time.get_ticks_msec() - t))
 	quit(0)

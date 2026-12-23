@@ -172,6 +172,35 @@ func height_at(x: float, y: float) -> float:
 	var i := iy * W + ix
 	return lerpf(lerpf(hgrid[i], hgrid[i + 1], ax), lerpf(hgrid[i + W], hgrid[i + W + 1], ax), ay)
 
+## What something at this place stands on: the ground, or a nest built on it.
+var mounds: Array[Node3D] = []
+func stand_at(x: float, y: float) -> float:
+	var h := height_at(x, y)
+	for m in mounds:
+		if is_instance_valid(m): h = maxf(h, Nest.top(m, Vector3(x * M, 0, y * M)))
+	return h
+
+## Sets a nest down here, just high enough that no ground or grass comes up through its floor.
+func seat_nest(m: Node3D, x: float, y: float) -> void:
+	var top := height_at(x, y) + .10
+	for i in 40:
+		var a := i * 2.4
+		var d := sqrt(i / 40.0) * Nest.CREST
+		var q := Vector2(cos(a), sin(a)) * d * m.scale.x / M
+		top = maxf(top, height_at(x + q.x, y + q.y) - (Nest.rise(cos(a) * d, sin(a) * d) - .10) * m.scale.x)
+	m.position = Vector3(x * M, top, y * M)
+	if not mounds.has(m): mounds.append(m)
+	# nothing grows up through it
+	var at := Vector2(m.position.x, m.position.z)
+	for i in chunks.size():
+		if chunk_c[i].distance_to(at) > CH * T * M: continue
+		for mi in chunks[i].get_children():
+			if not mi is MultiMeshInstance3D or (mi.material_override != fern_mat and mi.material_override != grass_mat): continue
+			var mm: MultiMesh = mi.multimesh
+			for k in mm.instance_count:
+				var xf := mm.get_instance_transform(k)
+				if Vector2(xf.origin.x, xf.origin.z).distance_to(at) < 2.75 * m.scale.x: mm.set_instance_transform(k, Transform3D(Basis().scaled(Vector3.ONE * .001), xf.origin + Vector3.DOWN * 2))
+
 func _compute_heights() -> void:
 	var w := sim.w
 	var t := w.t
@@ -477,7 +506,8 @@ func build_scene() -> void:
 	_build_vegetation()
 	var n := sim.nest_pos()
 	nest_view = Models.build_nest()
-	nest_view.position = Vector3(n.x * M, height_at(n.x, n.y), n.y * M)
+	mounds.clear()
+	seat_nest(nest_view, n.x, n.y)
 	world.add_child(nest_view)
 	_build_sniff()
 	_build_rain()
@@ -971,7 +1001,7 @@ func burst_m(at: Vector3, o: Dictionary) -> void:
 	var size: float = o.get("size", .06)
 	var grav: float = o.get("grav", 7.0)
 	var col := Color(String(o.get("color", "#8a7a5a")))
-	var floor_y := height_at(at.x / M, at.z / M)
+	var floor_y := stand_at(at.x / M, at.z / M)
 	for i in n:
 		var a := randf() * TAU
 		var v := spread * (.3 + randf() * .9)
@@ -982,7 +1012,7 @@ func burst_m(at: Vector3, o: Dictionary) -> void:
 		bit_i = (bit_i + 1) % BITS
 
 func burst(x: float, y: float, h: float, o: Dictionary) -> void:
-	burst_m(Vector3(x * M, maxf(height_at(x, y), 0.0 if sim.in_water(x, y) else -99.0) + h, y * M), o)
+	burst_m(Vector3(x * M, maxf(stand_at(x, y), 0.0 if sim.in_water(x, y) else -99.0) + h, y * M), o)
 
 func ripple(x: float, y: float, r: float) -> void:
 	var best := 0
@@ -1092,8 +1122,8 @@ func show_prints() -> void:
 		var x := s.x - sin(a) * side
 		var y := s.y + cos(a) * side
 		if sim.in_water(x, y): continue
-		var h := height_at(x, y)
-		var upv := Vector3(height_at(x - 2, y) - height_at(x + 2, y), 4 * M, height_at(x, y - 2) - height_at(x, y + 2)).normalized()
+		var h := stand_at(x, y)
+		var upv := Vector3(stand_at(x - 2, y) - stand_at(x + 2, y), 4 * M, stand_at(x, y - 2) - stand_at(x, y + 2)).normalized()
 		var z := maxf(.14, L * M * .092)
 		var bs := Basis(Quaternion(Vector3.UP, upv)) * Basis(Vector3.UP, -a).scaled(Vector3(z, 1, z))
 		mi.multimesh.set_instance_transform(c_, Transform3D(bs, Vector3(x * M, h + .035, y * M)))
@@ -1168,6 +1198,7 @@ func _dirt(r: float) -> Node3D:
 func build_places() -> void:
 	if not places: return
 	for c in places.get_children(): c.queue_free()
+	mounds = [nest_view]
 	var F := sim.F
 	var put := func(m: Node3D, x: float, y: float, upv: float) -> Node3D:
 		m.position = Vector3(x * M, height_at(x, y) + upv, y * M)
@@ -1184,6 +1215,7 @@ func build_places() -> void:
 		var hm: Variant = F.home
 		var m: Node3D = put.call(Models.build_nest(), hm.x, hm.y, 0.0)
 		m.scale = Vector3.ONE * 2.1
+		seat_nest(m, hm.x, hm.y)
 		var eggs: Array[Node3D] = m.get_meta("eggs")
 		for i in eggs.size(): eggs[i].visible = i < int(F.get("clutch", 0))
 	if sim.stage() == 3:
@@ -1333,7 +1365,7 @@ func draw_ent(e: Ent, t: float, dt: float) -> void:
 	if e.sp == "carcass":
 		if e.view and e.view.get_meta("whole", false) and e.meat <= e.max_meat * .45: drop_view(e)
 		var v := view_for(e)
-		var y := height_at(e.x, e.y)
+		var y := stand_at(e.x, e.y)
 		v.position = Vector3(e.x * M, maxf(y, -.3) if sim.in_water(e.x, e.y) else y, e.y * M)
 		v.rotation.y = -e.dir
 		if v.get_meta("whole", false):
@@ -1344,7 +1376,7 @@ func draw_ent(e: Ent, t: float, dt: float) -> void:
 			(v.get_child(0) as Node3D).scale.y = maxf(.05, clampf(e.meat / e.max_meat, .2, 1)) * (minf(4, .6 + sqrt(e.max_meat) * .12) * .32)
 		return
 	var v := view_for(e)
-	var y := height_at(e.x, e.y)
+	var y := stand_at(e.x, e.y)
 	if e.rig is RexRig:
 		var tall := (e.rig as RexRig).H * 1.7 * e.scale
 		var at := Vector3(e.x * M, y, e.y * M)
@@ -1381,8 +1413,10 @@ func draw_ent(e: Ent, t: float, dt: float) -> void:
 func start_hatch() -> void:
 	var p := sim.p
 	var eye_h: float = Species.ALL.trex.sz * sim.p_scale() * M * .3
-	egg = Egg.new(Vector3(p.x * M, height_at(p.x, p.y), p.y * M), p.yaw, eye_h, play_sound)
+	egg = Egg.new(Vector3(p.x * M, stand_at(p.x, p.y), p.y * M), p.yaw, eye_h, play_sound)
+	if nest_view and Vector2(nest_view.position.x - p.x * M, nest_view.position.z - p.y * M).length() < 1.2: egg.lies_in(nest_view.position)
 	world.add_child(egg.group)
+	world.add_child(egg.pieces)   # these stay in the nest after you are out
 	lid_k = 1
 	cam_dip = -.38
 	sim.hatch = { n = 0 }
@@ -1399,7 +1433,9 @@ func push_egg() -> bool:
 
 func step_hatch(dt: float) -> void:
 	if not egg: return
+	if egg.n < 5: egg.group.global_position = cam.global_position   # you are curled up in the middle of it
 	egg.step(dt)
+	nest_view.visible = egg.n >= 5   # nothing outside can show through the shell
 	if egg.n >= 5: cam_dip *= maxf(0, 1 - dt * 4)
 	if egg.gone:
 		egg.group.queue_free()
@@ -1517,7 +1553,7 @@ func render(t: float, dt: float) -> void:
 	if not egg and p.hp > 0: cam_dip += (dip_to - cam_dip) * minf(1, dt * 5)
 	var chew := sin(t * 9) * .03 if p.eating or p.drinking else 0.0
 	var eye := maxf(.09, eye0 * (.55 if p.crouch else 1.0) * (1 + cam_dip)) + (sin(p.bob) * Lm * .012 if p.moving and not reduced else 0.0) - (Lm * .08 if p.sniffing > sim.time else 0.0)
-	var gy := height_at(p.x, p.y)
+	var gy := stand_at(p.x, p.y)
 	var cp := Vector3(p.x * M, gy + eye + (maxf(0, -gy) * .6 if sim.in_water(p.x, p.y) else 0.0), p.y * M)
 	var held: Ent = sim.carry.by if sim.carry != null else null
 	held_k = minf(1, held_k + dt * 9) if held else 0.0

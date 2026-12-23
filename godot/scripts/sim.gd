@@ -371,7 +371,7 @@ func populate() -> void:
 		for i in int(F.get("chicks", 0)): add_chick()
 func add_sib(i: int) -> Ent:
 	var n := nest_pos()
-	return ent("trex", n.x - 6 + i * 5, n.y + 5, { tag = "sibling", scale = p_scale() * [0.95, 0.85, 1.04][i % 3], col = ["#7a6448", "#86704e", "#6e5c46"][i % 3], slot = i, food = R(40, 80), water = R(50, 90), job = "idle" })
+	return ent("trex", n.x + [-3.2, .8, 4.6][i % 3], n.y + [2.8, 4.4, 2.6][i % 3], { tag = "sibling", scale = p_scale() * [0.95, 0.85, 1.04][i % 3], col = ["#7a6448", "#86704e", "#6e5c46"][i % 3], slot = i, food = R(40, 80), water = R(50, 90), job = "idle" })
 func add_chick() -> Ent:
 	var h: Vector2 = F.home
 	var a := rng.randf() * 6.28
@@ -645,6 +645,17 @@ func bump() -> void:
 			if biome_at(X, Y).walk:
 				p.x = X
 				p.y = Y)
+## Small animals go round the eggs in the nest, not through them.
+func round_eggs(o: Variant, half: float) -> void:
+	if not F.get("eggs", 0) or stage() != 0: return
+	var n := nest_pos()
+	for i in mini(3, int(F.eggs)):
+		var q := n + Nest.EGGS[i] / View.M
+		var d := Vector2(o.x, o.y) - q
+		var gap := .17 / View.M + half
+		if d.length() < gap:
+			d = (d if d.length() > .01 else Vector2.DOWN).normalized() * gap
+			o.x = q.x + d.x; o.y = q.y + d.y
 func speed_mul() -> float: return Rules.STAGE[stage()].run
 var input_f := 0.0
 var input_s := 0.0
@@ -719,7 +730,9 @@ func update_player(dt: float) -> void:
 		p.push.t -= dt
 		_step(p.push.x * k, p.push.y * k)
 		if p.push.t <= 0: p.push = null
-	if carry == null: bump()
+	if carry == null:
+		bump()
+		round_eggs(p, .6)
 	# breath. Run or fight it down to nothing and you are exhausted until it is half back
 	var regen := (8.0 if p.moving else 13.0) * (0.5 if p.food < 15 else 1.0) * (0.6 if has("infection") or has("poison") else 1.0)
 	p.sta = clampf(p.sta + (-13.0 if sprinting else regen) * dt, 0, 100)
@@ -3794,6 +3807,7 @@ func tick(dt: float) -> void:
 			continue
 		step_trail(e)
 		think(e, dt)
+		if e.tag == "sibling": round_eggs(e, 1.0)
 		if e.sp != "carcass" and dd < 420 and e.moving: sounds(e, dd, dt)
 	director(dt)
 	heat_n = maxf(0, heat_n - dt * 0.12)

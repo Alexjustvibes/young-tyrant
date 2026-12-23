@@ -195,6 +195,39 @@ def walk(t):
     return turn, off, {"l": gait_foot("l", t % 1), "r": gait_foot("r", (t + .5) % 1)}
 
 
+# ---------- trudge: the grown rex at its heaviest, for story scenes ----------
+TRUDGE = dict(frames=62, stance=.70, speed=1.40, lift=.36, centre=.02, inward=.13, carry=.8, flat=.50)
+
+
+def jolt(p, rise=.13, fall=.62):
+    """One footfall, p from 0 to 1 after the foot lands: the weight drops at once and is pushed back up slowly."""
+    p %= 1
+    if p < rise:
+        return .5 - .5 * math.cos(math.pi * p / rise)
+    return .5 + .5 * math.cos(math.pi * min(1, (p - rise) / fall))
+
+
+def trudge(t):
+    w = TAU * t
+    hit = lambda lag, rise=.13: jolt(2 * t - lag, rise)      # the same blow, reaching each part later
+    off = Vector((.035 * math.sin(2 * w - .3), .20 * math.sin(w - .50), -.13 - .150 * hit(.02)))
+    yaw, roll = -.085 * math.cos(w - .15), .085 * math.sin(w - .40)
+    turn = {"hips": rz(yaw) @ rx(roll) @ ry(.020 + .030 * hit(.04))}
+    turn["chest"] = rz(-.45 * yaw) @ rx(.6 * roll) @ ry(.020 + .055 * hit(.09, .17))
+    turn["neck1"] = rz(-.05 * math.cos(w - .8)) @ rx(.35 * roll) @ ry(.03 + .085 * hit(.15, .2))
+    turn["neck2"] = rz(-.03 * math.cos(w - 1.1)) @ rx(.15 * roll) @ ry(.05 + .095 * hit(.20, .22))
+    turn["head"] = rz(-.015 * math.cos(w - 1.4)) @ rx(-.02 * math.sin(w - .9)) @ ry(.05 + .070 * hit(.26, .24))
+    turn["jaw"] = turn["head"] @ ry(.02 + .035 * hit(.30, .2))
+    for i in range(6):
+        turn[f"tail{i + 1}"] = rz(yaw * .4 * (1 - i / 6) + (.045 + .040 * i) * math.sin(w - .30 - .45 * i)) @ rx(roll * (.6 - .1 * i)) \
+            @ ry(.03 - .012 * i - (.020 + .013 * i) * hit(.08 + .05 * i, .2))
+    for s, side in (("l", 1), ("r", -1)):
+        turn["arm_" + s] = turn["chest"] @ ry(.05 * side * math.sin(w) + .09 * hit(.12))
+        turn["hand_" + s] = turn["arm_" + s] @ ry(.12 * hit(.20))
+    foot = lambda s, p: gait_foot(s, p % 1, TRUDGE)
+    return turn, off, {"l": foot("l", t), "r": foot("r", t + .5)}
+
+
 # ---------- run ----------
 def run(t):
     """A heavy, ground-eating run: the body sinks over each foot, then is thrown up and forward off the toes."""
@@ -530,8 +563,10 @@ CLIPS = {"walk": (walk, WALK["frames"], WALK["speed"]), "run": (run, RUN["frames
          "roar": (lambda t: action(ROAR, t, rumble), ROAR["frames"], 0),
          "headbutt": (lambda t: action(HEADBUTT, t), HEADBUTT["frames"], 0), "tail_swipe": (tail_swipe, TAIL_FRAMES, 0), "stalk": (stalk, STALK["frames"], STALK["speed"]),
          "crouch": (crouch, 96, 0), "rest": (rest, 120, 0), "drink": (drink, 48, 0)}
+if not AGE:
+    CLIPS["trudge"] = (trudge, TRUDGE["frames"], TRUDGE["speed"])
 CLIPS = {n: (childlike(n, fn, frames), frames, speed) for n, (fn, frames, speed) in CLIPS.items()}
-LOOPS = {"walk": WALK, "run": RUN, "idle": IDLE, "stalk": STALK, "crouch": {}, "rest": {}, "drink": {}}
+LOOPS = {"walk": WALK, "run": RUN, "idle": IDLE, "stalk": STALK, "trudge": TRUDGE, "crouch": {}, "rest": {}, "drink": {}}
 
 
 def make(arm, name):

@@ -6,13 +6,13 @@ extends Models.Rig
 
 const DIR := "res://assets/creatures/tyrant/"
 const LENGTH := 12.0
-const LOOPS := ["idle", "walk", "run", "stalk", "crouch", "rest", "drink", "eat"]
+const LOOPS := ["idle", "walk", "run", "stalk", "crouch", "rest", "drink", "eat", "trudge"]
 ## The three ages. to: the largest scale each is used for (they match the Baby, Juvenile and Subadult stages).
 ## stride: metres a second at full size and normal speed. The rest are places on the model, in its own metres.
 const FORMS := {
 	chick = { to = .27, skin = "chick_colour", eyes = "chick_eyes", stride = { walk = 2.13, run = 6.01, stalk = 1.21 }, light = Color(.92, .86, .78), iris = Color(.80, .68, .52), H = 3.59, chest = Vector3(.89, 3.03, 0), jaw = Vector3(3.44, 4.31, 0), hl = 2.83, hh = 1.6, bw = 1.65 },
 	youngster = { to = .60, skin = "youngster_colour", eyes = "youngster_eyes", stride = { walk = 2.03, run = 6.18, stalk = 1.13 }, light = Color(.92, .88, .82), iris = Color(.70, .58, .42), H = 3.27, chest = Vector3(.89, 2.81, 0), jaw = Vector3(3.33, 3.9, 0), hl = 2.25, hh = 1.3, bw = 1.4 },
-	tyrant = { to = INF, skin = "skin_colour", eyes = "eyes", stride = { walk = 2.0, run = 6.5, stalk = 1.1 }, H = 3.1, chest = Vector3(.9, 2.7, 0), jaw = Vector3(3.3, 3.66, 0), hl = 1.8, hh = 1.0, bw = 1.22 },
+	tyrant = { to = INF, skin = "skin_colour", eyes = "eyes", stride = { walk = 2.0, run = 6.5, stalk = 1.1, trudge = 1.4 }, H = 3.1, chest = Vector3(.9, 2.7, 0), jaw = Vector3(3.3, 3.66, 0), hl = 1.8, hh = 1.0, bw = 1.22 },
 }
 const IMPACT := { bite = 14 / 24.0, tail_swipe = 15 / 24.0, headbutt = 16 / 24.0 }   # when each blow lands in its clip
 const FEATHERS_SEEN := 110.0   # metres; past this the painted skin underneath is enough
@@ -38,6 +38,9 @@ var _look := 0.0
 var _gape := 0.0
 var _neck: Array[int] = []
 var _jaw := -1
+var _body: MeshInstance3D
+## A cutscene's orders, { clip, blend, speed }: while set, the animal plays this and ignores what the simulation says.
+var lead := {}
 
 static func ready() -> bool:
 	if not enabled: return false
@@ -47,7 +50,7 @@ static func ready() -> bool:
 			var scene: PackedScene = load(DIR + f + ".glb")
 			var n := scene.instantiate()
 			var a: AnimationPlayer = n.get_node("AnimationPlayer")
-			for c: String in LOOPS: a.get_animation(c).loop_mode = Animation.LOOP_LINEAR
+			for c: String in LOOPS: if a.has_animation(c): a.get_animation(c).loop_mode = Animation.LOOP_LINEAR
 			n.free()
 			_scenes[f] = scene
 	return _scenes.has("tyrant")
@@ -120,6 +123,7 @@ static func build(L: float, o: Dictionary) -> Node3D:
 	var tint := _tint(o.get("col", "#5a4a3a")) * (F.get("light", Color.WHITE) as Color)
 	var body: MeshInstance3D = r.skel.get_node("Body")
 	var coat: MeshInstance3D = r.skel.get_node("Feathers")
+	r._body = body
 	body.set_surface_override_material(0, _mat(F.skin, tint))
 	body.set_surface_override_material(1, _mat("plain"))
 	body.set_surface_override_material(2, _mat("eyes_blind" if o.get("milky", false) and name == "tyrant" else String(F.eyes), F.get("iris", Color.WHITE)))
@@ -176,12 +180,39 @@ func _turn(bone: int, axis: Vector3, angle: float) -> void:
 	var up := skel.get_bone_global_pose(skel.get_bone_parent(bone)).basis.get_rotation_quaternion()
 	skel.set_bone_pose_rotation(bone, up.inverse() * Quaternion(axis, angle) * up * skel.get_bone_pose_rotation(bone))
 
+## Leans the pose toward one moment of another clip: w 0 to 1. For cutscenes, after it has been driven.
+func layer(name: String, at: float, w: float, keep: Array[int] = []) -> void:
+	if w <= .001: return
+	var a := ap.get_animation(name)
+	for i in a.get_track_count():
+		var bone := skel.find_bone(a.track_get_path(i).get_concatenated_subnames())
+		if bone < 0 or bone in keep: continue
+		match a.track_get_type(i):
+			Animation.TYPE_ROTATION_3D: skel.set_bone_pose_rotation(bone, skel.get_bone_pose_rotation(bone).slerp(a.rotation_track_interpolate(i, at), w))
+			Animation.TYPE_POSITION_3D: skel.set_bone_pose_position(bone, skel.get_bone_pose_position(bone).lerp(a.position_track_interpolate(i, at), w))
+
+## Turns the head by way of the neck. up and side in radians, tilt: ear toward the shoulder.
+func aim(up: float, side: float, tilt := 0.0) -> void:
+	for b in _neck:
+		_turn(b, Vector3.FORWARD, -up / 3)
+		_turn(b, Vector3.UP, side / 3)
+	_turn(_neck[2], Vector3.RIGHT, tilt)
+
+## Opens the nostrils, 0 to 1. Only the grown one has the shape for it.
+func flare(k: float) -> void:
+	if _body.get_blend_shape_count() > 0: _body.set_blend_shape_value(0, k)
+
 ## Every frame the animal is drawn. now: simulation time, me: where the player is, dt: 0 while the game is paused.
 func drive(e: Ent, now: float, me: Vector2, dt: float) -> void:
 	if dt <= 0 and clip != "": return
 	var here := Vector2(e.x, e.y)
 	if dt > 0 and _at != Vector2.INF: _v = lerpf(_v, minf(here.distance_to(_at) / dt * View.M, 30.0), minf(1, dt * 8))
 	_at = here
+	if not lead.is_empty():
+		_go(lead.clip, lead.get("blend", .3), lead.get("speed", 1.0))
+		ap.advance(dt)
+		roll = 0.0
+		return
 	_busy -= dt
 	var look := 0.0
 	var gape := 0.0

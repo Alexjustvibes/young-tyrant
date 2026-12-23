@@ -62,12 +62,14 @@ def main(out, young=None):
     arm, body = scene.objects["rex_game_rig"], scene.objects["rex_game_body"]
 
     # ---- textures
+    if not young:
+        nostril_mask(body, os.path.join(textures, "rex_nostrils.png"))
     if young:
         look = {"chick": "baby", "youngster": "youth"}[young]
         a = image(textures, "rex_colour_" + look)
         if young == "chick":                      # a tenth of the size on screen, so a quarter of the picture will do
             a = (a[::2, ::2] + a[1::2, ::2] + a[::2, 1::2] + a[1::2, 1::2]) / 4
-        write(os.path.join(out, young + "_colour.png"), a)
+        write(os.path.join(out, young + "_colour.png"), open_nostrils(a, textures))
         eye = image(textures, "rex_eye_" + look)
         write(os.path.join(out, young + "_eyes.png"), np.concatenate([eye, eye], 1))
     else:
@@ -85,7 +87,7 @@ def grown_textures(out, textures, body):
     full = np.dstack([slope, np.ones(high.shape)])
     full /= np.linalg.norm(full, axis=2, keepdims=True)
     write(os.path.join(out, "skin_normal.png"), np.dstack([full * .5 + .5, np.ones(high.shape)]))
-    write(os.path.join(out, "skin_colour.png"), image(textures, "rex_colour_owl"))
+    write(os.path.join(out, "skin_colour.png"), open_nostrils(image(textures, "rex_colour_owl"), textures))
     write(os.path.join(out, "feathers.png"), image(textures, "rex_feathers"), True)
     write(os.path.join(out, "feathers_normal.png"), image(textures, "rex_feathers_normal"))
     eye = image(textures, "rex_eye")
@@ -94,6 +96,82 @@ def grown_textures(out, textures, body):
     blind[:, :, :3] = np.array((.80, .84, .80)) * .86 + eye[:, :, :3] * .14
     write(os.path.join(out, "eyes_blind.png"), np.concatenate([eye, blind], 1))
     print("DONE textures; texel mm", round(step * 1000, 2), "relief", round(k, 3))
+
+
+SLIT = np.array((4.905, 3.745)), np.array((4.970, 3.615))    # each slanted nostril, seen from the side: forward, up
+
+
+def from_slit(c):
+    """How far points are from the nostril's line, and which way that is (forward, up)."""
+    a, b = SLIT
+    p = c[:, (0, 2)]
+    t = np.clip((p - a) @ (b - a) / ((b - a) @ (b - a)), 0, 1)
+    away = p - (a + t[:, None] * (b - a))
+    d = np.linalg.norm(away, axis=1)
+    return d, away / np.maximum(d, 1e-6)[:, None]
+
+
+def nostril_mask(body, path, size=1024):
+    """Paints where the nostrils open, on the skin's own layout. The young ones share it."""
+    me = body.data
+    me.calc_loop_triangles()
+    co, uv = np.array([v.co for v in me.vertices]), np.array([d.uv for d in me.uv_layers[0].data])
+    skin = [("clay" in m.name) for m in me.materials]
+    m = np.zeros((size, size), "f")
+    for t in me.loop_triangles:
+        c = co[list(t.vertices)]
+        if not skin[t.material_index] or np.abs(c[:, 1]).min() < .07 or from_slit(c)[0].min() > .30:
+            continue
+        q = uv[list(t.loops)] * size - .5
+        lo, hi = np.floor(q.min(0)).astype(int), np.ceil(q.max(0)).astype(int) + 1
+        x, y = np.meshgrid(np.arange(lo[0], hi[0]), np.arange(lo[1], hi[1]))
+        e, f = q[1] - q[0], q[2] - q[0]
+        det = e[0] * f[1] - e[1] * f[0]
+        if abs(det) < 1e-9:
+            continue
+        dx, dy = x.ravel() - q[0][0], y.ravel() - q[0][1]
+        u, v = (dx * f[1] - dy * f[0]) / det, (dy * e[0] - dx * e[1]) / det
+        k = (u > -.08) & (v > -.08) & (u + v < 1.08)
+        p = c[0] + u[k, None] * (c[1] - c[0]) + v[k, None] * (c[2] - c[0])
+        d = from_slit(p)[0]
+        s = np.clip((.036 - d) / .026, 0, 1)
+        s = s * s * (3 - 2 * s) + .32 * np.clip(1 - d / .10, 0, 1)
+        X, Y = x.ravel()[k] % size, y.ravel()[k] % size
+        m[Y, X] = np.maximum(m[Y, X], np.minimum(s, 1))
+    for _ in range(2):                                          # spread over the seams of the layout
+        near = np.maximum.reduce([np.roll(m, s, x) for x in (0, 1) for s in (-1, 1)])
+        m = np.where(m <= .001, near, m)
+    write(path, np.dstack([m, m, m, np.ones_like(m)]))
+    print("DONE nostril mask", int((m > .5).sum()), "texels")
+
+
+def open_nostrils(a, textures):
+    m = image(textures, "rex_nostrils")[:, :, 0]
+    h = a.shape[0]
+    at = (np.arange(h) * m.shape[0]) // h
+    k = m[np.ix_(at, at)][:, :, None] if h >= m.shape[0] else m.reshape(h, m.shape[0] // h, h, m.shape[0] // h).mean((1, 3))[:, :, None]
+    a = a.copy()
+    a[:, :, :3] = a[:, :, :3] * (1 - .86 * k) + np.array((.12, .06, .045)) * .86 * k
+    return a
+
+
+def nostrils(body):
+    """A shape called "flare" that opens the nostrils, for sniffing."""
+    c = np.array([v.co for v in body.data.vertices])
+    d, away = from_slit(c)
+    skin = np.zeros(len(c), bool)
+    skin[[i for q in body.data.polygons if q.material_index == 0 for i in q.vertices]] = True
+    k = np.where(skin & (np.abs(c[:, 1]) > .07), np.clip(1 - d / .24, 0, 1), 0)
+    k = k * k * (3 - 2 * k)
+    body.shape_key_add(name="Basis", from_mix=False)
+    key = body.shape_key_add(name="flare", from_mix=False)
+    c[:, 1] += np.sign(c[:, 1]) * .045 * k
+    apart = .042 * k * np.clip(d / .03, 0, 1)                  # the rim draws back from the slit, so it widens
+    c[:, 0] += away[:, 0] * apart
+    c[:, 2] += away[:, 1] * apart
+    key.data.foreach_set("co", c.astype("f").ravel())
+    key.value = 0
+    print("DONE nostrils", int((k > .05).sum()), "points move, up to mm", round(float(k.max()) * 88))
 
 
 def model(scene, arm, body, path):
@@ -139,6 +217,8 @@ def model(scene, arm, body, path):
             me.attributes.remove(me.attributes[a])
     print("DONE join", [(o.name, len(o.data.vertices), len(o.data.polygons), len(o.data.materials)) for o in (body, coat)])
 
+    if path.endswith("tyrant.glb"):
+        nostrils(body)
     for o in (body, coat, arm):
         o.hide_set(False)
         o.select_set(True)

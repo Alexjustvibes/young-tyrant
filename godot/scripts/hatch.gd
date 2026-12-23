@@ -1,269 +1,316 @@
 class_name Egg
 extends RefCounted
-## The egg you hatch from, seen from the inside. Each push opens it a little more; the last one breaks it.
+## The egg you hatch from, seen from the inside: a dim amber membrane full of blood vessels, brighter where it breaks.
+## Each push spreads the cracks and knocks out more of the shell; the last one bursts it into solid pieces
+## that land on the ground and stay there.
 
-static var _shell_tex: ImageTexture = null
+const TALL := 1.28   # an egg is taller than it is wide
 
-var group: Node3D
+var group: Node3D        # the closed shell and the light inside it; removed once you are out
+var pieces: Node3D       # what is left of it, lying in the nest. The view keeps this
 var n := 0
 var t := 0.0
-var glow := 0.2
 var gone := false
 var beat := 0.0
-var inside: StandardMaterial3D
-var crack: MeshInstance3D
-var crack_tris := PackedVector3Array()
-var crack_cols := PackedColorArray()
+var glow := 0.0
+var mat: ShaderMaterial
+var holes: Array[Vector4] = []
+var broken := 0.0        # how far the breaks have run, 0 to 1
+var beams: Array[MeshInstance3D] = []
 var fly: Array[Dictionary] = []
+var _r := .2
+var _nest := Vector3.ZERO  # the middle of the nest, on the ground
 var _play: Callable
+
+# where each push lets the light in: right, up and size, as laid out in build_egg_textures.py
+const BREAKS := [
+	[Vector3(.08, -.06, .045)],
+	[Vector3(.50, .27, .105)],
+	[Vector3(-.55, -.24, .125)],
+	[Vector3(-.20, .33, .215), Vector3(.46, -.34, .095)],
+]
+
+const BEAM := "shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never, fog_disabled, shadows_disabled;
+uniform float power = 0.0;
+varying vec3 at;
+float h(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
+float ns(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1,0)), f.x), mix(h(i + vec2(0,1)), h(i + vec2(1,1)), f.x), f.y); }
+void vertex() { at = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
+void fragment() {
+	float rim = pow(abs(dot(NORMAL, VIEW)), 2.6);                    // soft sides
+	float along = smoothstep(0.0, .06, UV.y) * pow(1.0 - UV.y, 1.5);
+	float dust = .62 + .38 * ns(vec2(UV.x * 9.0, UV.y * 2.0 - TIME * .05));
+	ALBEDO = vec3(1.0, .80, .50) * rim * along * dust * power;
+}"
 
 ## at: where you are (metres), yaw: where you face, eye_h: eye height in metres, play: the sound hook
 func _init(at: Vector3, yaw: float, eye_h: float, play: Callable) -> void:
 	_play = play
-	var r := maxf(.16, eye_h * .62)
-	inside = StandardMaterial3D.new()   # daylight through the shell: it glows, it is not lit
-	inside.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	inside.albedo_texture = shell_texture()
-	inside.albedo_color = Color(.5, .5, .5)
-	inside.cull_mode = BaseMaterial3D.CULL_FRONT
-	inside.disable_fog = true
-	group = Models.build_shell(r, inside)
+	_r = maxf(.16, eye_h * .62)
+	_nest = at
+	group = Node3D.new()
 	group.position = at + Vector3(0, eye_h * .62, 0)
-	# jagged luminous cracks of daylight ahead of you: warm amber-gold halo + blazing #fff5d6 core
-	var c_core := Color("#fff5d6")
-	var c_halo := Color("#ffae3e")
-	var c_edge := Color("#e06e18")
-	var strip := func(az: float, el: float, dz: float, cnt: int, w: float) -> void:
-		var a := az
-		var e := el
-		var L: Array[Vector3] = []
-		for i in cnt + 1:
-			L.append(Vector3(a, e, w * sin(PI * minf(.97, (i + .25) / (cnt + .4)))))
-			a += dz * (.6 + randf() * .8)
-			e += (-1.0 if randf() < .3 else 1.0) * (1.0 if i % 2 else -1.0) * (.014 + randf() * .072)
-		var pt := func(az2: float, el2: float, rad_k: float) -> Vector3:
-			var y := yaw + az2
-			var c := cos(el2) * r * rad_k
-			return Vector3(cos(y) * c, sin(el2) * r * (rad_k * 1.28), sin(y) * c)
-		for i in cnt:
-			var A := L[i]
-			var B := L[i + 1]
-			var hw_a := A.z * 2.35
-			var hw_b := B.z * 2.35
-			# outer warm amber-gold halo ribbon (slightly closer to shell to avoid z-fighting)
-			var h_p: Vector3 = pt.call(A.x, A.y - hw_a, 0.874)
-			var h_q: Vector3 = pt.call(A.x, A.y + hw_a, 0.874)
-			var h_s: Vector3 = pt.call(B.x, B.y - hw_b, 0.874)
-			var h_u: Vector3 = pt.call(B.x, B.y + hw_b, 0.874)
-			var h_m0: Vector3 = pt.call(A.x, A.y, 0.872)
-			var h_m1: Vector3 = pt.call(B.x, B.y, 0.872)
-			crack_tris.append_array([h_p, h_m0, h_s, h_s, h_m0, h_m1])
-			crack_cols.append_array([c_edge, c_halo, c_edge, c_edge, c_halo, c_halo])
-			crack_tris.append_array([h_m0, h_q, h_m1, h_m1, h_q, h_u])
-			crack_cols.append_array([c_halo, c_edge, c_halo, c_halo, c_edge, c_edge])
-			# bright #fff5d6 daylight core ribbon slightly in front of halo
-			var p: Vector3 = pt.call(A.x, A.y - A.z, 0.856)
-			var q: Vector3 = pt.call(A.x, A.y + A.z, 0.856)
-			var s: Vector3 = pt.call(B.x, B.y - B.z, 0.856)
-			var u: Vector3 = pt.call(B.x, B.y + B.z, 0.856)
-			crack_tris.append_array([p, q, s, s, q, u])
-			crack_cols.append_array([c_core, c_core, c_core, c_core, c_core, c_core])
-	strip.call(-.56, .14, .085, 14, .011)
-	strip.call(.04, .21, .052, 7, .0065)
-	strip.call(-.14, .06, -.052, 7, .0055)
-	strip.call(.22, .11, .048, 5, .005)
-	crack = MeshInstance3D.new()
-	var cm := StandardMaterial3D.new()
-	cm.vertex_color_use_as_albedo = true
-	cm.vertex_color_is_srgb = true
-	cm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	cm.cull_mode = BaseMaterial3D.CULL_DISABLED
-	cm.disable_fog = true
-	crack.material_override = cm
-	crack.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	group.add_child(crack)
-
-func crack_to(k: float) -> void:
-	# each crack segment contributes 3 quads (18 verts: 2 halo + 1 bright core)
-	var segs := roundi(crack_tris.size() / 18.0 * k)
-	if segs <= 0:
-		crack.mesh = null
-		return
-	var vcount := segs * 18
-	var arr := []
-	arr.resize(Mesh.ARRAY_MAX)
-	arr[Mesh.ARRAY_VERTEX] = crack_tris.slice(0, vcount)
-	arr[Mesh.ARRAY_COLOR] = crack_cols.slice(0, vcount)
-	var m := ArrayMesh.new()
-	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	crack.mesh = m
-
-func shards() -> Array[Node3D]: return group.get_meta("shards")
+	group.rotation.y = -yaw   # +x is straight ahead of you
+	mat = ShaderMaterial.new()
+	mat.shader = load("res://assets/egg/inside.gdshader")
+	mat.set_shader_parameter("inside", load("res://assets/egg/inside.png"))
+	mat.set_shader_parameter("breaks", load("res://assets/egg/breaks.png"))
+	var ball := SphereMesh.new()
+	ball.radius = _r
+	ball.height = _r * 2
+	ball.radial_segments = 48
+	ball.rings = 24
+	var mi := MeshInstance3D.new()
+	mi.mesh = ball
+	mi.scale.y = TALL
+	mi.material_override = mat
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	group.add_child(mi)
+	pieces = Node3D.new()
 
 ## chips(world_position) throws a few flakes. Returns true when you are out.
 func push(chips: Callable) -> bool:
 	if n >= 5: return false
 	n += 1
 	_play.call("snap", 0.0, .5 + n * .1)
-	glow = .32 + n * .11
-	crack_to(minf(1, n / 3.0))
-	var sh := shards()
-	for j in n + 1:
-		var q := sh[(n * 2 + j) % mini(sh.size(), 9)]
-		if q.get_meta("off", false): continue
-		chips.call(q.global_position)
-		if n > 2: pop(q, 1.0)
-		else: q.position += (q.get_meta("dir") as Vector3) * .012
-	if n < 5: return false
-	crack.visible = false
-	for q in sh:
-		if not q.get_meta("off", false): pop(q, 1.4)
+	if n < 5:
+		for h: Vector3 in BREAKS[n - 1]:
+			var out := Vector2(h.x, h.y).length()
+			var k := sqrt(1.0 - out * out / 4.0)
+			var d := Vector3(1.0 - out * out / 2.0, h.y * k, h.x * k)
+			holes.append(Vector4(d.x, d.y, d.z, h.z))
+			_beam(d, h.z)
+			chips.call(group.to_global(Vector3(d.x, d.y * TALL, d.z) * _r * .9))
+		var list: Array = holes.duplicate()
+		while list.size() < 8: list.append(Vector4.ZERO)
+		mat.set_shader_parameter("holes", PackedVector4Array(list))
+		mat.set_shader_parameter("hole_count", holes.size())
+		return false
+	group.visible = false
+	_burst()
 	_play.call("rustle", 0.0, .6)
 	return true
-
-func pop(q: Node3D, k: float) -> void:
-	q.set_meta("off", true)
-	var d: Vector3 = q.get_meta("dir")
-	fly.append({ q = q, v = Vector3(d.x * 1.1 * k, (maxf(0, d.y) * 1.2 + .5) * k, d.z * 1.1 * k), r = randf() * 6 - 3, t = 0.0 })
 
 func step(dt: float) -> void:
 	t += dt
 	beat += dt
-	if beat > 1.15 and n < 5:
+	if beat > 1.15 and n < 5:   # you hear your heart; the light does not move with it
 		beat = 0
 		_play.call("heart", 0.0, 1.0)
-		glow = maxf(glow, .44)
-	glow += ((.17 + n * .085) - glow) * minf(1, dt * 3)
-	var k := glow * 1.9
-	inside.albedo_color = Color(k, k * .92, k * .84)
+	glow = lerpf(glow, .20 + n * .05, minf(1, dt * 1.2))
+	broken = move_toward(broken, minf(1, n * .25), dt * .55)
+	mat.set_shader_parameter("glow", glow)
+	mat.set_shader_parameter("open", broken)
+	for b in beams:
+		var m: ShaderMaterial = b.material_override
+		m.set_shader_parameter("power", lerpf(m.get_shader_parameter("power"), b.get_meta("full"), minf(1, dt * 3)))
 	var done := true
 	for f in fly:
 		f.t += dt
-		f.v.y -= 5 * dt
+		var u := clampf((f.t - f.wait) / f.dur, 0, 1)
+		var from: Transform3D = f.a
+		var to: Transform3D = f.b
 		var q: Node3D = f.q
-		q.position += f.v * dt
-		q.rotation.x += f.r * dt
-		q.rotation.z += f.r * dt
-		if f.t > 1: q.visible = false
-		if f.t <= 1.1: done = false
+		var spin := 1.0 - pow(1.0 - u, 2.0)
+		q.global_transform = Transform3D(Basis(from.basis.get_rotation_quaternion().slerp(to.basis.get_rotation_quaternion(), spin)), from.origin.lerp(to.origin, u) + Vector3.UP * (f.up * 4.0 * u * (1.0 - u)))
+		if u > .97 and not f.down:
+			f.down = true
+			_play.call("click", 0.0, .22)
+		if u < 1: done = false
 	if n >= 5 and done: gone = true
 
-## Crisp 512x512 organic translucent eggshell texture: sunlit warm upper dome, soft mineral mottling & branching capillaries.
-static func shell_texture() -> ImageTexture:
-	if _shell_tex: return _shell_tex
-	var S := 512
-	var data := PackedByteArray()
-	data.resize(S * S * 4)
-	# 5-stop luminous sunlit eggshell gradient (crown glow -> amber -> ochre -> shadow umber -> nest dark)
-	var stop_f: Array[float] = [0.0, 0.22, 0.48, 0.76, 1.0]
-	var stop_c: Array[Color] = [
-		Color("#fff0be"),
-		Color("#f0b86c"),
-		Color("#c47036"),
-		Color("#6d3118"),
-		Color("#240e07"),
-	]
-	for y in S:
-		var f := float(y) / float(S - 1)
-		var c := stop_c[0]
-		for i in 4:
-			if f >= stop_f[i] and f <= stop_f[i + 1]:
-				var u := (f - stop_f[i]) / (stop_f[i + 1] - stop_f[i])
-				c = stop_c[i].lerp(stop_c[i + 1], u * u * (3.0 - 2.0 * u))
-				break
-		var r8 := int(c.r * 255.0)
-		var g8 := int(c.g * 255.0)
-		var b8 := int(c.b * 255.0)
-		var row := y * S * 4
-		for x in S:
-			# subtle horizontal/vertical organic shell variation
-			var wave := int(sin(float(x) * 0.049 + float(y) * 0.025) * 3.0)
-			var idx := row + x * 4
-			data[idx] = clampi(r8 + wave, 0, 255)
-			data[idx + 1] = clampi(g8 + wave, 0, 255)
-			data[idx + 2] = clampi(b8 + (wave >> 1), 0, 255)
-			data[idx + 3] = 255
+## a shaft of daylight from a hole, falling across the inside of the shell in front of you
+func _beam(d: Vector3, size: float) -> void:
+	var a := Vector3(d.x, d.y * TALL, d.z) * _r * .97
+	var b := Vector3(.42, -.95, -d.z * .75) * _r
+	var axis := b - a
+	var side := axis.cross(Vector3.UP).normalized()
+	var over := side.cross(axis).normalized()
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var ring := func(k: int, u: float) -> void:
+		var an := k / 20.0 * TAU
+		var w := _r * size * lerpf(.62, 1.15, u) * (1.0 + .14 * sin(k * 2.1))
+		st.set_uv(Vector2(k / 20.0, u))
+		st.set_normal((side * cos(an) + over * sin(an)).normalized())
+		st.add_vertex(a + axis * u + (side * cos(an) + over * sin(an)) * w)
+	for k in 20:
+		for q: Array in [[k, 0.0], [k + 1, 0.0], [k, 1.0], [k + 1, 0.0], [k + 1, 1.0], [k, 1.0]]: ring.call(q[0], q[1])
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	var m := ShaderMaterial.new()
+	m.shader = Shader.new()
+	m.shader.code = BEAM
+	m.set_shader_parameter("power", 0.0)
+	mi.material_override = m
+	mi.set_meta("full", .34)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	group.add_child(mi)
+	beams.append(mi)
 
-	# fast alpha-blended soft disc stamp directly into the PackedByteArray
-	var blend_disc := func(cx: float, cy: float, rad: float, tr: float, tg: float, tb: float, alpha: float) -> void:
-		var ri := ceili(rad)
-		var r2 := rad * rad
-		var inv_r2 := 1.0 / maxf(1.0, r2)
-		var y0 := maxi(0, int(cy) - ri)
-		var y1 := mini(S - 1, int(cy) + ri)
-		var x0 := int(cx) - ri
-		var x1 := int(cx) + ri
-		for y in range(y0, y1 + 1):
-			var dy := float(y) - cy
-			var dy2 := dy * dy
-			var row := y * S * 4
-			for x in range(x0, x1 + 1):
-				var dx := float(x) - cx
-				var d2 := dx * dx + dy2
-				if d2 >= r2: continue
-				var fall := 1.0 - d2 * inv_r2
-				var a := alpha * fall * fall
-				var ia := 1.0 - a
-				var idx := row + posmod(x, S) * 4
-				data[idx] = int(data[idx] * ia + tr * a)
-				data[idx + 1] = int(data[idx + 1] * ia + tg * a)
-				data[idx + 2] = int(data[idx + 2] * ia + tb * a)
+func lies_in(nest: Vector3) -> void: _nest = nest
 
+func _burst() -> void:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 7
-	# warm sunlit thin-shell mottles & softer mineral blotches across the shell
-	for i in 165:
-		var cx := rng.randf() * S
-		var cy := rng.randf() * S
-		var r := 6.0 + rng.randf() * 26.0
-		if i % 2 == 0:
-			# glowing sunlit thin spot (stronger near upper dome)
-			var boost := 1.0 - (cy / float(S)) * 0.55
-			blend_disc.call(cx, cy, r, 255.0, 224.0, 152.0, 0.12 * boost)
-		else:
-			# darker organic mineral shell mottle
-			blend_disc.call(cx, cy, r, 62.0, 26.0, 10.0, 0.11)
-	# fine eggshell calcium pores & speckles for tactile close-up crispness
-	for i in 280:
-		var cx := rng.randf() * S
-		var cy := rng.randf() * S
-		var r := 1.4 + rng.randf() * 3.2
-		if i % 3 == 0:
-			blend_disc.call(cx, cy, r, 255.0, 238.0, 190.0, 0.14)
-		else:
-			blend_disc.call(cx, cy, r, 58.0, 24.0, 11.0, 0.14)
+	rng.seed = 11
+	var list := shell_pieces(_r, 13, 4)
+	for i in list.size():
+		var q := MeshInstance3D.new()
+		q.mesh = list[i].mesh
+		q.set_instance_shader_parameter("seed", 2.0)
+		var d: Vector3 = list[i].dir
+		pieces.add_child(q)
+		var from := Transform3D(group.global_basis.orthonormalized(), group.global_position)
+		q.global_transform = from
+		# where it comes to rest: thrown the way it faced, more of them ahead of you than behind
+		var out := Vector3(d.x + .35, 0, d.z) if Vector2(d.x, d.z).length() > .3 else Vector3(1, 0, rng.randf_range(-1, 1))
+		out = out.normalized().rotated(Vector3.UP, rng.randf_range(-.3, .3))
+		var spot := group.global_position + group.global_basis.orthonormalized() * (out * rng.randf_range(1.9, 3.7) * _r)
+		var flat := Vector2(spot.x - _nest.x, spot.z - _nest.z).limit_length(Nest.FLOOR - .08)   # inside the rim
+		var to := lay(list[i], Vector3(_nest.x + flat.x, _nest.y + Nest.rise(flat.x, flat.y), _nest.z + flat.y), rng)
+		fly.append({ q = q, a = from, b = to, t = 0.0, wait = rng.randf() * .05, dur = rng.randf_range(.42, .62), up = rng.randf_range(.25, .7) * _r, down = false })
 
-	# fine organic branching blood-vessel silhouettes rising from bottom toward sunlit upper dome
-	var vein := func(self_ref: Callable, x: float, y: float, a: float, w: float, cnt: int, depth: int) -> void:
-		for i in cnt:
-			if w <= 0.65 or y < 14.0: return
-			var step_l := 6.0 + w * 0.65
-			var nx := x + cos(a) * step_l
-			var ny := y + sin(a) * step_l
-			var alpha := minf(0.58, 0.16 + w * 0.055)
-			var vr := lerpf(130.0, 74.0, minf(1.0, w / 6.0))
-			var vg := lerpf(32.0, 14.0, minf(1.0, w / 6.0))
-			var vb := lerpf(16.0, 8.0, minf(1.0, w / 6.0))
-			var dots := maxi(3, int(step_l * 0.75))
-			var rr := maxf(0.85, w * 0.36)
-			for k in dots:
-				var u := float(k) / float(dots)
-				blend_disc.call(lerpf(x, nx, u), lerpf(y, ny, u), rr, vr, vg, vb, alpha)
-			x = nx
-			y = ny
-			a += (rng.randf() - 0.5) * 0.44
-			# gently guide veins upward toward the sunlit top without curling straight back down
-			a = lerpf(a, -PI * 0.5, 0.03)
-			w *= 0.96
-			if depth < 3 and w > 1.3 and rng.randf() < 0.14:
-				var fork := -0.58 if rng.randf() < 0.5 else 0.58
-				self_ref.call(self_ref, x, y, a + fork, w * 0.62, int((cnt - i) * 0.75), depth + 1)
-	for i in 12:
-		var start_x := float(i) / 12.0 * S + rng.randf() * 28.0
-		var start_a := -PI * 0.5 + (rng.randf() - 0.5) * 0.45
-		vein.call(vein, start_x, float(S) + 4.0, start_a, 7.2, 54, 0)
+## Breaks an egg of radius r into solid, curved pieces: [{ mesh, dir, pts }], each still in its place round the middle.
+## A point on an egg: v is its direction, r its half-width, k draws it in toward the middle. Narrower at the top.
+static func shape(v: Vector3, r: float, k := 1.0) -> Vector3:
+	var w := r * k * (1.0 - .115 * v.y - .05 * v.y * v.y)
+	return Vector3(v.x * w, v.y * TALL * r * k, v.z * w)
 
-	var img := Image.create_from_data(S, S, false, Image.FORMAT_RGBA8, data)
-	img.generate_mipmaps()
-	_shell_tex = ImageTexture.create_from_image(img)
-	return _shell_tex
+static var _shell: ShaderMaterial
+static func shell_material() -> ShaderMaterial:
+	if _shell == null:
+		_shell = ShaderMaterial.new()
+		_shell.shader = load("res://assets/egg/shell.gdshader")
+		_shell.set_shader_parameter("inside", load("res://assets/egg/inside.png"))
+	return _shell
+
+## how high the middle of a tilted egg is when it rests on the ground, a little settled into it
+static func stands(b: Basis, r: float) -> float:
+	var up := b.orthonormalized().inverse() * Vector3.UP
+	return r * sqrt(up.y * up.y * TALL * TALL + up.x * up.x + up.z * up.z) - .012
+
+## A whole, unbroken egg, r wide from its middle.
+static func whole(r: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var on := func(i: int, j: int) -> void:
+		var a := PI * j / 22.0
+		var b := TAU * i / 32.0
+		var v := Vector3(sin(a) * cos(b), cos(a), sin(a) * sin(b))
+		st.set_uv(Vector2(v.x, v.y))
+		st.set_uv2(Vector2(v.z, 0))
+		st.set_normal(Vector3(v.x, v.y / TALL + .10 * (1 - v.y * v.y), v.z).normalized())
+		st.add_vertex(shape(v, r))
+	for j in 22:
+		for i in 32:
+			for q: Array in [[i, j], [i + 1, j], [i, j + 1], [i + 1, j], [i + 1, j + 1], [i, j + 1]]: on.call(q[0], q[1])
+	st.index()
+	var m := st.commit()
+	m.surface_set_material(0, shell_material())
+	return m
+
+static func shell_pieces(r: float, count: int, seed: int) -> Array[Dictionary]:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed
+	var ico := Models._icosahedron()
+	var tris: Array[Vector3] = Models._subdivide(ico[0], ico[1], 3)
+	var seeds: Array[Vector3] = []
+	for i in count:
+		var y := 1.0 - 2.0 * (i + .5) / count
+		var a := i * 2.39996 + rng.randf() * .7
+		seeds.append(Vector3(cos(a) * sqrt(1 - y * y), y, sin(a) * sqrt(1 - y * y)))
+	var nz := FastNoiseLite.new()
+	nz.seed = seed
+	nz.frequency = 2.6
+	var groups: Array = []
+	for s in seeds: groups.append([] as Array[Vector3])
+	for i in range(0, tris.size(), 3):
+		var c := (tris[i] + tris[i + 1] + tris[i + 2]).normalized()
+		var best := 0
+		var bd := 9.0
+		for j in count:
+			var q := seeds[j].distance_to(c) + nz.get_noise_3dv(c * 1.7 + seeds[j] * 5) * .32
+			if q < bd: bd = q; best = j
+		(groups[best] as Array[Vector3]).append_array([tris[i], tris[i + 1], tris[i + 2]])
+	var res: Array[Dictionary] = []
+	# the break runs from triangle to triangle: draw each piece's outline smooth, then let it wander a little
+	for j in count:
+		var T: Array[Vector3] = groups[j]
+		var once := {}
+		for i in range(0, T.size(), 3):
+			for k in 3:
+				var a := T[i + k].snapped(Vector3.ONE * .0005)
+				var b := T[i + (k + 1) % 3].snapped(Vector3.ONE * .0005)
+				if once.has([b, a]): once.erase([b, a])
+				else: once[[a, b]] = true
+		var next := {}
+		var prev := {}
+		for e: Array in once: next[e[0]] = e[1]; prev[e[1]] = e[0]
+		var now := {}
+		for v: Vector3 in next: now[v] = v
+		for turn in 2:
+			var was := now.duplicate()
+			for v: Vector3 in next:
+				if was.has(next[v]) and prev.has(v) and was.has(prev[v]): now[v] = (was[v] * .4 + (was[next[v]] + was[prev[v]]) * .3).normalized()
+		for i in T.size():
+			var v := T[i].snapped(Vector3.ONE * .0005)
+			if now.has(v): T[i] = now[v]
+	var form := func(v: Vector3, k: float) -> Vector3: return shape(v, r, k)
+	for j in count:
+		var T: Array[Vector3] = groups[j]
+		if T.size() < 9: continue
+		var mid := Vector3.ZERO
+		for v in T: mid += v
+		mid = mid.normalized()
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var edges := {}
+		var pts: Array[Vector3] = []
+		for i in range(0, T.size(), 3):
+			for k in 3:   # outside
+				st.set_uv(Vector2(T[i + k].x, T[i + k].y))
+				st.set_uv2(Vector2(T[i + k].z, 0))
+				st.set_normal(T[i + k])
+				st.add_vertex(form.call(T[i + k], 1.0))
+				pts.append(form.call(T[i + k], 1.0))
+			for k in [0, 2, 1]:   # inside: the pale skin
+				st.set_uv(Vector2(T[i + k].x, T[i + k].y))
+				st.set_uv2(Vector2(T[i + k].z, 1))
+				st.set_normal(-T[i + k])
+				st.add_vertex(form.call(T[i + k], .945))
+			for k in 3:
+				var a := T[i + k].snapped(Vector3.ONE * .0005)
+				var b := T[i + (k + 1) % 3].snapped(Vector3.ONE * .0005)
+				if edges.has([b, a]): edges.erase([b, a])
+				else: edges[[a, b]] = [T[i + k], T[i + (k + 1) % 3]]
+		for e: Array in edges.values():   # the broken edge has thickness
+			var a: Vector3 = e[0]
+			var b: Vector3 = e[1]
+			var nn := (b - a).cross(a).normalized()
+			if nn.dot((a + b) * .5 - mid) < 0: nn = -nn
+			for q: Array in [[a, 1.0], [a, .945], [b, 1.0], [b, 1.0], [a, .945], [b, .945]]:
+				st.set_uv(Vector2(q[0].x, q[0].y))
+				st.set_uv2(Vector2(q[0].z, 2))
+				st.set_normal(nn)
+				st.add_vertex(form.call(q[0], q[1]))
+		var mesh := st.commit()
+		mesh.surface_set_material(0, shell_material())
+		res.append({ mesh = mesh, dir = mid, pts = pts })
+	return res
+
+## A resting place for a piece: on its back like a bowl or face down like a lid, its lowest point just on the ground.
+static func lay(piece: Dictionary, spot: Vector3, rng: RandomNumberGenerator) -> Transform3D:
+	var d: Vector3 = piece.dir
+	var up := Vector3.DOWN if rng.randf() < .55 else Vector3.UP
+	up = (up + Vector3(rng.randf_range(-.28, .28), 0, rng.randf_range(-.28, .28))).normalized()
+	var turn := Basis(Quaternion(d, up) if d.dot(up) > -.999 else Quaternion(Vector3.RIGHT, PI))
+	turn = Basis(Vector3.UP, rng.randf() * TAU) * turn
+	var low := 1e9
+	var mid := Vector3.ZERO
+	for v: Vector3 in piece.pts:
+		var w := turn * v
+		low = minf(low, w.y)
+		mid += w
+	mid /= piece.pts.size()
+	return Transform3D(turn, Vector3(spot.x - mid.x, spot.y - low - .002, spot.z - mid.z))

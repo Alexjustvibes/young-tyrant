@@ -9,7 +9,6 @@ static var _prim: Dictionary = {}
 static var _mats: Dictionary = {}
 static var _animal_cache: Dictionary = {}
 static var _prop_cache: Dictionary = {}
-static var _nest_mesh: ArrayMesh = null
 static var _egg_mesh: ArrayMesh = null
 static var _prey_cache: Dictionary = {}
 static var _fp_claws_cache: Dictionary = {}
@@ -1217,94 +1216,33 @@ static func build_prey(L: float) -> Node3D:
 
 static func _get_egg_mesh() -> ArrayMesh:
 	if _egg_mesh: return _egg_mesh
-	var mb := MeshBuf.new()
-	var cream := Color("#eadec4")
-	var warm := Color("#dfd0b0")
-	var spec := Color("#8a7454")
-	mb.add_loft([
-		[Vector3(0.0, -0.22, 0.0), 0.03, 0.03, 0.03, warm, warm, warm],
-		[Vector3(0.0, -0.14, 0.0), 0.12, 0.12, 0.12, warm, warm, warm],
-		[Vector3(0.0, -0.02, 0.0), 0.155, 0.155, 0.155, cream, cream, warm],
-		[Vector3(0.0, 0.1, 0.0), 0.132, 0.132, 0.132, cream, cream, cream],
-		[Vector3(0.0, 0.19, 0.0), 0.072, 0.072, 0.072, cream, cream, cream],
-		[Vector3(0.0, 0.23, 0.0), 0.022, 0.022, 0.022, cream, cream, cream],
-	], Vector3.RIGHT, true, true)
-	# subtle organic shell speckles
-	for i in 10:
-		var a := float(i) * 2.399
-		var yy := -0.08 + float(i % 5) * 0.055
-		var rr := 0.152 * cos(yy * 4.5)
-		mb.add_prim("sphere_lo", spec, Vector3(cos(a) * rr, yy, sin(a) * rr), Vector3(0.018, 0.014, 0.018))
-	_egg_mesh = mb.build()
+	_egg_mesh = Egg.whole(.165)
 	return _egg_mesh
 
-static func _get_nest_mesh() -> ArrayMesh:
-	if _nest_mesh: return _nest_mesh
-	var mb := MeshBuf.new()
-	var mud_outer := Color("#745d3f")
-	var mud_top := Color("#866d4b")
-	var mud_inner := Color("#5c482e")
-	var twig_a := Color("#4e3a24")
-	var twig_b := Color("#644c30")
-	var fern_g := Color("#546830")
-	var fern_d := Color("#7c6a38")
-	var shell_c := Color("#d4c7aa")
-	# organic sculpted mud crater rim (24 segments with subtle height/radius undulations)
-	var segs := 24
-	for i in segs:
-		var a0 := float(i) / segs * TAU
-		var a1 := float(i + 1) / segs * TAU
-		var r_mid0 := 1.34 + sin(a0 * 5.0) * 0.08
-		var r_mid1 := 1.34 + sin(a1 * 5.0) * 0.08
-		var h0 := 0.26 + sin(a0 * 3.0 + 1.1) * 0.055
-		var h1 := 0.26 + sin(a1 * 3.0 + 1.1) * 0.055
-		var o0 := Vector3(cos(a0) * (r_mid0 + 0.42), 0.0, sin(a0) * (r_mid0 + 0.42))
-		var o1 := Vector3(cos(a1) * (r_mid1 + 0.42), 0.0, sin(a1) * (r_mid1 + 0.42))
-		var t0 := Vector3(cos(a0) * r_mid0, h0, sin(a0) * r_mid0)
-		var t1 := Vector3(cos(a1) * r_mid1, h1, sin(a1) * r_mid1)
-		var in0 := Vector3(cos(a0) * (r_mid0 - 0.34), 0.04, sin(a0) * (r_mid0 - 0.34))
-		var in1 := Vector3(cos(a1) * (r_mid1 - 0.34), 0.04, sin(a1) * (r_mid1 - 0.34))
-		# outer slope, inner slope, and bowl floor (all normals pointing skyward/outward)
-		mb.add_quad(o0, o1, t1, t0, mud_outer if i % 2 == 0 else mud_top)
-		mb.add_quad(t0, t1, in1, in0, mud_top if i % 2 == 0 else mud_inner)
-		mb.add_tri(Vector3(0.0, 0.025, 0.0), in0, in1, mud_inner)
-	# woven branches & twigs nestled around the rim & litter bed
-	for i in 18:
-		var a := float(i) / 18.0 * TAU + sin(float(i) * 4.3) * 0.15
-		var r := 1.24 + sin(float(i) * 2.9) * 0.14
-		mb.add_prim("cyl_c", twig_a if i % 2 == 0 else twig_b, Vector3(cos(a) * r, 0.19 + (i % 3) * 0.015, sin(a) * r), Vector3(0.022, 0.54, 0.022), Vector3(0.08, -a, PI * 0.5 + 0.06))
-	# delicate tapered fern fronds & dry stalks draped naturally along the crater rim
-	for i in 28:
-		var a := float(i) / 28.0 * TAU + sin(float(i) * 7.0) * 0.18
-		var r := 1.34 + sin(float(i) * 3.7) * 0.14
-		var col := fern_d if i % 3 == 0 else fern_g
-		var flen := 0.42 + float(i % 4) * 0.08
-		var base := Vector3(cos(a) * r, 0.21, sin(a) * r)
-		var out_dir := Vector3(cos(a + sin(float(i)) * 0.35), 0.12 + float(i % 3) * 0.08, sin(a + sin(float(i)) * 0.35)).normalized()
-		mb.add_oriented("cone_px", col, base, out_dir, Vector3(flen, 0.016, 0.048))
-		var side_a := a + (0.45 if i % 2 == 0 else -0.45)
-		var side_dir := Vector3(cos(side_a), 0.06 + float(i % 2) * 0.06, sin(side_a)).normalized()
-		mb.add_oriented("cone_px", _col_shade(col, 0.10), base, side_dir, Vector3(flen * 0.72, 0.012, 0.036))
-	# scattered broken hatched eggshell halves inside the nest bowl
-	for i in 10:
-		var a := float(i) * 2.35
-		var r := 0.28 + float(i % 4) * 0.19
-		mb.add_prim("hemi", shell_c, Vector3(cos(a) * r, 0.055, sin(a) * r), Vector3(0.058, 0.058, 0.058), Vector3(PI if i % 2 else 0.35, float(i), 0.45 * float(i)))
-	_nest_mesh = mb.build()
-	return _nest_mesh
-
-## The nest: a trampled mud crater of woven twigs, fern fronds, shell fragments, and 3 toggleable speckled eggs.
+## The nest, with shell fragments and 3 toggleable speckled eggs.
 static func build_nest() -> Node3D:
-	var g := Node3D.new()
-	_mi(_get_nest_mesh(), _vmat(0.92, true), Vector3.ZERO, g)
-	var egg_mat := _vmat(0.58)
+	var g := Nest.build()
 	var egg_m := _get_egg_mesh()
 	var eggs: Array[Node3D] = []
 	for i in 3:
-		var e := _mi(egg_m, egg_mat, Vector3(-0.34 + float(i) * 0.32, 0.2, 0.2 - float(i) * 0.18), g)
+		var e := _mi(egg_m, null, Vector3(Nest.EGGS[i].x, 0, Nest.EGGS[i].y), g)
+		e.material_override = null
+		e.set_instance_shader_parameter("seed", float(i) + 3.0)
 		e.rotation = Vector3(0.15 * float(i - 1), float(i) * 0.9, 0.45 - float(i) * 0.4)
+		e.position.y = Nest.rise(e.position.x, e.position.z) + Egg.stands(e.basis, .165)
 		eggs.append(e)
 	g.set_meta("eggs", eggs)
+	# what your brothers and sisters hatched from, lying where it fell
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 5
+	var bits := Egg.shell_pieces(.135, 11, 9)
+	for i in bits.size():
+		var a := i * 2.4 + .6
+		var d := .55 + .60 * fposmod(i * .618, 1.0)
+		var q := _mi(bits[i].mesh, null, Vector3.ZERO, g)
+		q.material_override = null   # they bring their own
+		q.set_instance_shader_parameter("seed", 7.0)
+		q.transform = Egg.lay(bits[i], Vector3(cos(a) * d, Nest.rise(cos(a) * d, sin(a) * d), sin(a) * d), rng)
 	return g
 
 ## Moves the limbs. t: seconds, speed: 0 idle, 1 walk, 2 run.
@@ -1560,8 +1498,9 @@ static func build_prop(kind: String) -> Node3D:
 	var rough := 0.58 if kind == "egg" else (0.72 if kind == "meat" else 0.88)
 	var mi := _mi(m, _vmat(rough, kind in ["bones", "feather"]), Vector3.ZERO, g)
 	if kind == "egg":
-		mi.position = Vector3(0.0, 0.2, 0.0)
+		mi.material_override = null
 		mi.rotation.z = 0.3
+		mi.position.y = Egg.stands(mi.basis, .165)
 	elif kind == "beetle":
 		# shiny iridescent beetles on & beside the rotting log
 		_mi(_bake_beetle_cluster(), _vmat(0.22, false, 0.45), Vector3.ZERO, g)
@@ -1642,71 +1581,6 @@ static func build_fp_claws() -> Node3D:
 	right.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	g.set_meta("left", left)
 	g.set_meta("right", right)
-	return g
-
-## The egg you hatch from, seen from inside: shards that can be pushed, cracked and lifted away one at a time.
-static func build_shell(r: float, inside: Material) -> Node3D:
-	var g := Node3D.new()
-	var base := _icosahedron()
-	var seeds: Array[Vector3] = base[0]
-	var tris: Array[Vector3] = _subdivide(base[0], base[1], 2)
-	var groups: Array = []
-	for s in seeds: groups.append([] as Array[Vector3])
-	for i in range(0, tris.size(), 3):
-		var c := (tris[i] + tris[i + 1] + tris[i + 2]).normalized()
-		var best := 0
-		var bd := 9.0
-		for j in seeds.size():
-			var q := seeds[j].distance_to(c) + sin(i * 12.9 + j) * .08
-			if q < bd:
-				bd = q
-				best = j
-		(groups[best] as Array[Vector3]).append_array([tris[i], tris[i + 1], tris[i + 2]])
-	var out := StandardMaterial3D.new()
-	out.albedo_color = Color("#e6dcc4")
-	out.roughness = .7
-	var shards: Array[Node3D] = []
-	for j in seeds.size():
-		var T_: Array[Vector3] = groups[j]
-		if T_.is_empty(): continue
-		var mid := Vector3.ZERO
-		for q in T_: mid += q
-		mid /= T_.size()
-		var pts := PackedVector3Array()
-		var uv := PackedVector2Array()
-		for k in range(0, T_.size(), 3):
-			var us: Array[float] = []
-			for n in 3: us.append(atan2(T_[k + n].z, T_[k + n].x) / TAU + .5)
-			if us.max() - us.min() > .5:
-				for n in 3:
-					if us[n] < .5: us[n] += 1
-			for n in 3:
-				var q := T_[k + n]
-				pts.append(Vector3((q.x - mid.x) * r, (q.y - mid.y) * r * 1.3, (q.z - mid.z) * r))
-				uv.append(Vector2(us[n] * 2, 1.0 - (q.y * .5 + .5)))
-		var arr := []
-		arr.resize(Mesh.ARRAY_MAX)
-		arr[Mesh.ARRAY_VERTEX] = pts
-		arr[Mesh.ARRAY_TEX_UV] = uv
-		var st := SurfaceTool.new()
-		st.create_from_arrays(arr)
-		st.generate_normals()
-		var am := st.commit()
-		var sh := Node3D.new()
-		var outer := MeshInstance3D.new()
-		outer.mesh = am
-		outer.material_override = out
-		var inner := MeshInstance3D.new()
-		inner.mesh = am
-		inner.material_override = inside
-		sh.add_child(outer)
-		sh.add_child(inner)
-		sh.position = Vector3(mid.x * r, mid.y * r * 1.3, mid.z * r)
-		sh.set_meta("dir", mid.normalized())
-		g.add_child(sh)
-		shards.append(sh)
-	shards.sort_custom(func(p: Node3D, q: Node3D) -> bool: return (p.get_meta("dir") as Vector3).y > (q.get_meta("dir") as Vector3).y)   # top shards first
-	g.set_meta("shards", shards)
 	return g
 
 static func _icosahedron() -> Array:
