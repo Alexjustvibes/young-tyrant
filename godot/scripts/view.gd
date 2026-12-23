@@ -1344,8 +1344,15 @@ func draw_ent(e: Ent, t: float, dt: float) -> void:
 			(v.get_child(0) as Node3D).scale.y = maxf(.05, clampf(e.meat / e.max_meat, .2, 1)) * (minf(4, .6 + sqrt(e.max_meat) * .12) * .32)
 		return
 	var v := view_for(e)
-	var r := e.rig as Models.Rig
 	var y := height_at(e.x, e.y)
+	if e.rig is RexRig:
+		var tall := (e.rig as RexRig).H * 1.7 * e.scale
+		var at := Vector3(e.x * M, y, e.y * M)
+		var seen := cam.is_position_in_frustum(at) or cam.is_position_in_frustum(at + Vector3.UP * tall)
+		if (e.rig as RexRig).outgrown(e.scale, seen):
+			drop_view(e)
+			v = view_for(e)
+	var r := e.rig as Models.Rig
 	var vy := y
 	var pitch := 0.0
 	if e.sp == "croc":

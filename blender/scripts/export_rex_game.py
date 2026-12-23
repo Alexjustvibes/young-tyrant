@@ -1,6 +1,8 @@
 """Exports the animated rex for Godot: one skinned model (body + feathers), its clips, and its textures.
 
 blender -b blender/rex_animated.blend -P blender/scripts/export_rex_game.py -- godot/assets/creatures/tyrant
+The young ones share its folder: open rex_baby.blend or rex_youth.blend and add the name to write, "chick" or
+"youngster". They bring only their own model, skin colours and eyes; the relief and feathers are the grown rex's.
 Nothing is saved back to the .blend. The materials are rebuilt in Godot (godot/scripts/rex.gd) from the
 textures written here, so the .glb itself carries no pictures.
 """
@@ -51,7 +53,7 @@ def metres_per_uv(me):
     return float(np.sqrt(solid / np.abs(e[:, 0] * f[:, 1] - e[:, 1] * f[:, 0]).sum()))
 
 
-def main(out):
+def main(out, young=None):
     out = os.path.abspath(out)
     os.makedirs(out, exist_ok=True)
     scene = bpy.data.scenes["rex_game"]
@@ -60,6 +62,20 @@ def main(out):
     arm, body = scene.objects["rex_game_rig"], scene.objects["rex_game_body"]
 
     # ---- textures
+    if young:
+        look = {"chick": "baby", "youngster": "youth"}[young]
+        a = image(textures, "rex_colour_" + look)
+        if young == "chick":                      # a tenth of the size on screen, so a quarter of the picture will do
+            a = (a[::2, ::2] + a[1::2, ::2] + a[::2, 1::2] + a[1::2, 1::2]) / 4
+        write(os.path.join(out, young + "_colour.png"), a)
+        eye = image(textures, "rex_eye_" + look)
+        write(os.path.join(out, young + "_eyes.png"), np.concatenate([eye, eye], 1))
+    else:
+        grown_textures(out, textures, body)
+    model(scene, arm, body, os.path.join(out, (young or "tyrant") + ".glb"))
+
+
+def grown_textures(out, textures, body):
     n, high = image(textures, "rex_normal")[:, :, :3] * 2 - 1, image(textures, "rex_scales")[:, :, 0]
     step = metres_per_uv(body.data) / high.shape[0]
     k = SCALE_STRENGTH * SCALE_DEPTH / (2 * step)
@@ -79,6 +95,8 @@ def main(out):
     write(os.path.join(out, "eyes_blind.png"), np.concatenate([eye, blind], 1))
     print("DONE textures; texel mm", round(step * 1000, 2), "relief", round(k, 3))
 
+
+def model(scene, arm, body, path):
     # ---- one body: skin, plain coloured parts, eyes
     mats = {m: bpy.data.materials.new("tyrant_" + m) for m in ("skin", "plain", "eyes", "feathers")}
     objs = [scene.objects["rex_game_" + p] for p in PARTS]
@@ -125,7 +143,6 @@ def main(out):
         o.hide_set(False)
         o.select_set(True)
     bpy.context.view_layer.objects.active = arm
-    path = os.path.join(out, "tyrant.glb")
     bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True, export_yup=True, export_apply=False,
                               export_skins=True, export_animations=True, export_animation_mode="ACTIONS",
                               export_force_sampling=True, export_optimize_animation_size=False, export_tangents=True,
@@ -134,4 +151,4 @@ def main(out):
 
 
 if __name__ == "__main__":
-    main(sys.argv[sys.argv.index("--") + 1])
+    main(*sys.argv[sys.argv.index("--") + 1:])

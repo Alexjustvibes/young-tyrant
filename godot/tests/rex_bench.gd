@@ -1,5 +1,6 @@
 extends SceneTree
 ## Frame time with four rexes in view: the old block-built one, then the feathered one.
+## REX_SCALE=.11 measures four chicks up close instead (.4: youngsters).
 ## Then the headbutt: learned in a play fight, used on prey, counted for the goal. Pictures go to <folder>.
 var main: Node
 var f := 0
@@ -10,6 +11,7 @@ var times: Array[int] = []
 var base := Vector2.ZERO
 var rexes: Array = []
 var out := ""
+var size := float(OS.get_environment("REX_SCALE")) if OS.has_environment("REX_SCALE") else 1.0
 func _initialize() -> void:
 	out = OS.get_cmdline_user_args()[0]
 	main = (load("res://main.tscn") as PackedScene).instantiate()
@@ -28,10 +30,10 @@ func _step() -> void:
 	sim.p.hp = 100
 	if rexes.is_empty():
 		main.set_process_input(false)
-		sim.p.growth = 100
+		sim.p.growth = clampf((size - .08) / .92 * 100, 2, 100)
 		base = Vector2(sim.p.x, sim.p.y)
 		for i in 4:
-			var e := sim.ent("trex", base.x + 50 + i * 12, base.y - 45 + i * 30, { tag = "male", scale = 1.0 })
+			var e := sim.ent("trex", base.x + (50 + i * 12) * size, base.y + (-45 + i * 30) * size, { tag = "male", scale = size })
 			sim.ents.append(e); rexes.append(e)
 	if phase < 4:
 		main.stop = 1e9
@@ -42,7 +44,7 @@ func _step() -> void:
 			for e: Ent in sim.ents: if e.sp == "trex": main.view.drop_view(e)
 			times.clear(); t_last = 0
 		n += 1
-		for e: Ent in rexes: e.moving = true; e.y += sin(n * .1) * .4
+		for e: Ent in rexes: e.moving = true; e.y += sin(n * .1) * .4 * size
 		var now := Time.get_ticks_usec()
 		if n > 40 and t_last: times.append(now - t_last)
 		t_last = now

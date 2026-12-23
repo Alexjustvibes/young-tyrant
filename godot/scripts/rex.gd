@@ -7,14 +7,22 @@ extends Models.Rig
 const DIR := "res://assets/creatures/tyrant/"
 const LENGTH := 12.0
 const LOOPS := ["idle", "walk", "run", "stalk", "crouch", "rest", "drink", "eat"]
-const STRIDE := { walk = 2.0, run = 6.5, stalk = 1.1 }                    # metres a second at full size and normal speed
+## The three ages. to: the largest scale each is used for (they match the Baby, Juvenile and Subadult stages).
+## stride: metres a second at full size and normal speed. The rest are places on the model, in its own metres.
+const FORMS := {
+	chick = { to = .27, skin = "chick_colour", eyes = "chick_eyes", stride = { walk = 2.13, run = 6.01, stalk = 1.21 }, light = Color(.92, .86, .78), iris = Color(.80, .68, .52), H = 3.59, chest = Vector3(.89, 3.03, 0), jaw = Vector3(3.44, 4.31, 0), hl = 2.83, hh = 1.6, bw = 1.65 },
+	youngster = { to = .60, skin = "youngster_colour", eyes = "youngster_eyes", stride = { walk = 2.03, run = 6.18, stalk = 1.13 }, light = Color(.92, .88, .82), iris = Color(.70, .58, .42), H = 3.27, chest = Vector3(.89, 2.81, 0), jaw = Vector3(3.33, 3.9, 0), hl = 2.25, hh = 1.3, bw = 1.4 },
+	tyrant = { to = INF, skin = "skin_colour", eyes = "eyes", stride = { walk = 2.0, run = 6.5, stalk = 1.1 }, H = 3.1, chest = Vector3(.9, 2.7, 0), jaw = Vector3(3.3, 3.66, 0), hl = 1.8, hh = 1.0, bw = 1.22 },
+}
 const IMPACT := { bite = 14 / 24.0, tail_swipe = 15 / 24.0, headbutt = 16 / 24.0 }   # when each blow lands in its clip
 const FEATHERS_SEEN := 110.0   # metres; past this the painted skin underneath is enough
 
 static var enabled := true     # off: the old block-built rex, to compare
-static var _scene: PackedScene
+static var _scenes: Dictionary = {}
 static var _mats: Dictionary = {}
 
+var form := "tyrant"
+var stride: Dictionary = FORMS.tyrant.stride
 var skel: Skeleton3D
 var ap: AnimationPlayer
 var clip := ""
@@ -33,13 +41,25 @@ var _jaw := -1
 
 static func ready() -> bool:
 	if not enabled: return false
-	if _scene == null and ResourceLoader.exists(DIR + "tyrant.glb"):
-		_scene = load(DIR + "tyrant.glb")
-		var n := _scene.instantiate()
-		var a: AnimationPlayer = n.get_node("AnimationPlayer")
-		for c: String in LOOPS: a.get_animation(c).loop_mode = Animation.LOOP_LINEAR
-		n.free()
-	return _scene != null
+	if _scenes.is_empty():
+		for f: String in FORMS:
+			if not ResourceLoader.exists(DIR + f + ".glb"): continue
+			var scene: PackedScene = load(DIR + f + ".glb")
+			var n := scene.instantiate()
+			var a: AnimationPlayer = n.get_node("AnimationPlayer")
+			for c: String in LOOPS: a.get_animation(c).loop_mode = Animation.LOOP_LINEAR
+			n.free()
+			_scenes[f] = scene
+	return _scenes.has("tyrant")
+
+static func form_of(scale: float) -> String:
+	for f: String in FORMS:
+		if scale < float(FORMS[f].to) and _scenes.has(f): return f
+	return "tyrant"
+
+## Has it outgrown this body? It changes while nobody is looking, or once it is well past the size for it.
+func outgrown(scale: float, seen: bool) -> bool:
+	return form_of(scale) != form and (not seen or scale > float(FORMS[form].to) * 1.15 or scale < float(FORMS[form].to) * .3)
 
 ## The painted colours are one scheme; each animal's own colour only leans it warmer, paler or darker.
 static func _tint(col: String) -> Color:
@@ -53,8 +73,8 @@ static func _mat(kind: String, tint := Color.WHITE) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = tint
 	match kind:
-		"skin":
-			m.albedo_texture = load(DIR + "skin_colour.png")
+		"skin_colour", "chick_colour", "youngster_colour":
+			m.albedo_texture = load(DIR + kind + ".png")
 			m.normal_enabled = true
 			m.normal_texture = load(DIR + "skin_normal.png")
 			m.roughness = .68
@@ -63,7 +83,7 @@ static func _mat(kind: String, tint := Color.WHITE) -> StandardMaterial3D:
 			m.vertex_color_use_as_albedo = true
 			m.roughness = .45
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
-		"eyes", "eyes_blind":
+		"eyes", "eyes_blind", "chick_eyes", "youngster_eyes":
 			m.albedo_texture = load(DIR + kind + ".png")
 			m.roughness = .15
 		"feathers":
@@ -85,20 +105,24 @@ static func _mat(kind: String, tint := Color.WHITE) -> StandardMaterial3D:
 ## L: body length in metres. o: { col, milky, scale }
 static func build(L: float, o: Dictionary) -> Node3D:
 	var root := Node3D.new()
-	var model: Node3D = _scene.instantiate()
+	var name := form_of(float(o.get("scale", 1.0)))
+	var F: Dictionary = FORMS[name]
+	var model: Node3D = (_scenes[name] as PackedScene).instantiate()
 	model.scale = Vector3.ONE * (L / LENGTH)
 	root.add_child(model)
 	var r := RexRig.new()
+	r.form = name
+	r.stride = F.stride
 	r.skel = model.get_node("Rig/Skeleton3D")
 	r.ap = model.get_node("AnimationPlayer")
 	r.ap.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 	r.ap.deterministic = true
-	var tint := _tint(o.get("col", "#5a4a3a"))
+	var tint := _tint(o.get("col", "#5a4a3a")) * (F.get("light", Color.WHITE) as Color)
 	var body: MeshInstance3D = r.skel.get_node("Body")
 	var coat: MeshInstance3D = r.skel.get_node("Feathers")
-	body.set_surface_override_material(0, _mat("skin", tint))
+	body.set_surface_override_material(0, _mat(F.skin, tint))
 	body.set_surface_override_material(1, _mat("plain"))
-	body.set_surface_override_material(2, _mat("eyes_blind" if o.get("milky", false) else "eyes"))
+	body.set_surface_override_material(2, _mat("eyes_blind" if o.get("milky", false) and name == "tyrant" else String(F.eyes), F.get("iris", Color.WHITE)))
 	coat.set_surface_override_material(0, _mat("feathers", tint))
 	coat.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF   # the body under it already casts nearly the same shape
 	coat.visibility_range_end = maxf(25.0, FEATHERS_SEEN * float(o.get("scale", 1.0)))
@@ -106,12 +130,12 @@ static func build(L: float, o: Dictionary) -> Node3D:
 	for b: String in ["neck1", "neck2", "head"]: r._neck.append(r.skel.find_bone(b))
 	r._jaw = r.skel.find_bone("jaw")
 	var k := L / LENGTH
-	r.H = 3.1 * k
-	r.body = r._mount("chest", Vector3(.9, 2.7, 0))
-	r.jaw = r._mount("jaw", Vector3(3.3, 3.66, 0))
+	r.H = float(F.H) * k
+	r.body = r._mount("chest", F.chest)
+	r.jaw = r._mount("jaw", F.jaw)
 	r.head = r.jaw
 	# measurements in metres before the animal's own scale, the same words the block-built animals use
-	r.u = { L = L, H = r.H, hl = 1.8 * k, hh = 1.0 * k, bw = 1.22 * k, body = r.body, jaw = r.jaw, head = r.head, fish = false, quad = false }
+	r.u = { L = L, H = r.H, hl = float(F.hl) * k, hh = float(F.hh) * k, bw = float(F.bw) * k, body = r.body, jaw = r.jaw, head = r.head, fish = false, quad = false }
 	root.set_meta("u", r.u)
 	root.set_meta("rig", r)
 	return root
@@ -129,7 +153,7 @@ func _mount(bone: String, at: Vector3) -> Node3D:
 func _go(name: String, blend: float, speed := 1.0, from := -1.0) -> void:
 	if clip != name:
 		var phase := -1.0
-		if STRIDE.has(name) and STRIDE.has(clip): phase = fposmod(ap.current_animation_position / ap.current_animation_length, 1.0)   # change gait mid-step, not mid-air
+		if stride.has(name) and stride.has(clip): phase = fposmod(ap.current_animation_position / ap.current_animation_length, 1.0)   # change gait mid-step, not mid-air
 		clip = name
 		ap.play(name, blend)
 		if phase >= 0: ap.seek(phase * ap.current_animation_length)
@@ -231,4 +255,4 @@ func _gait(e: Ent, blend: float) -> void:
 	var s := maxf(.05, e.scale)
 	var quick := 1.0 / sqrt(s)
 	var name := "run" if e.running or _v > 4.2 * sqrt(s) else "stalk" if e.creep or e.state == "stalk" else "walk"
-	_go(name, blend, clampf(_v / (float(STRIDE[name]) * s), .35, 1.45 * quick))
+	_go(name, blend, clampf(_v / (float(stride[name]) * s), .35, 1.45 * quick))

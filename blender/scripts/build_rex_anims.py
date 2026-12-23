@@ -3,6 +3,8 @@
 Run in a hidden Blender on the file build_rex_rig.py saves:
   blender -b blender/rex_rigged.blend -P blender/scripts/build_rex_anims.py -- OUT_DIR sheet|clip|none [names] [save.blend]
 "sheet" draws a few moments of each animation side by side, "clip" renders a video. Checks always run.
+The same clips fit the young ones build_rex_baby.py saves: legs, strides and offsets follow their own skeleton, and
+the younger the animal, the more it waddles, bounces and overbalances.
 Clips play in place; the walk's ground speed is stored on the rig as "walk_speed" (metres per second).
 """
 import bpy
@@ -21,6 +23,26 @@ END = {b[0]: b[2] for b in R["BONES"]}
 UP = {b[0]: b[3] for b in R["BONES"]}
 FPS, TAU = 24, 2 * math.pi
 CLAW = Vector((1.03, .17, -.155))      # from the ball of the foot to the tip of the middle claw
+AGE, K = 0.0, 1.0                      # 1 hatchling, 0 grown; leg length against the grown rex
+
+
+def fit_young():
+    """Takes bones, claws and leg length from the animal in the open file."""
+    global AGE, K, CLAW
+    arm = bpy.data.objects.get(R["RIG"])
+    if arm is None or not arm.get("age"):
+        return
+    AGE, tall = arm["age"], HEAD["hips"].z
+    for b in arm.data.bones:
+        HEAD[b.name], END[b.name] = b.head_local.copy(), b.tail_local.copy()
+    K = HEAD["hips"].z / tall
+    c = R["coords"](bpy.data.objects["rex_game_claws"].data)
+    c = c[(c[:, 1] > 0) & (c[:, 2] < .5 * K)]
+    CLAW = Vector(c[c[:, 0].argmax()]) - HEAD["toe_l"]
+    print("DONE young", AGE, "legs x", round(K, 3), "claw", [round(v, 2) for v in CLAW])
+
+
+fit_young()
 
 
 def rx(a): return Matrix.Rotation(a, 3, "X")     # + lifts the left side
@@ -102,6 +124,17 @@ class Body:
 # ---------- walk ----------
 WALK = dict(frames=44, stance=.64, speed=2.0, lift=.42, centre=.02, inward=.10, carry=1, flat=.46)
 RUN = dict(frames=20, stance=.40, speed=6.5, lift=.60, centre=.06, inward=.17, carry=.7, flat=.24)
+OUT = .20 * AGE                                          # young ones walk with their toes turned out
+
+
+def younger(g, frames, speed, lift, wide):
+    """A gait for short practice: quicker, shorter, higher steps with the feet further apart."""
+    g.update(frames=round(g["frames"] * (1 + (frames - 1) * AGE)), speed=round(g["speed"] * K * (1 + (speed - 1) * AGE), 2),
+             lift=g["lift"] * K * (1 + (lift - 1) * AGE), centre=g["centre"] * K, inward=(g["inward"] - wide * AGE) * K)
+
+
+younger(WALK, .80, .92, 1.45, .13)
+younger(RUN, .85, .80, 1.25, .12)
 FOOT = [(0, -.30), (.14, -.12), (.34, .06), (.50, .34), (.62, .80), (.74, 1.02), (.86, .42), (.96, -.24)]   # heel lift
 TOES = [(0, -.10), (.045, 0), (.47, 0), (.62, .36), (.75, .72), (.86, .34), (.95, -.14)]                     # toe curl
 
@@ -118,13 +151,14 @@ def gait_foot(s, p, g=WALK, foot=FOOT, toes=TOES):
     claw = Vector((CLAW.x, CLAW.y * side, CLAW.z))
     y = rest.y - g["inward"] * side                                  # feet land closer to the middle than they stand
     start = rest.x + g["centre"] + g["speed"] * period * g["stance"] / 2
-    toe = lambda q: ry(curve(toes, q))
+    out = rz(OUT * side)
+    toe = lambda q: out @ ry(curve(toes, q))
 
     def down(q):
         flat = Vector((start - g["speed"] * period * q, y, rest.z))
         if q < .2:
             return flat
-        return flat + claw - toe(q) @ claw                   # the claws stay put while the foot peels up
+        return flat + out @ claw - toe(q) @ claw                   # the claws stay put while the foot peels up
     if p < g["stance"]:
         at = down(p)
     else:
@@ -135,7 +169,7 @@ def gait_foot(s, p, g=WALK, foot=FOOT, toes=TOES):
         e = q * q * (3 - 2 * q)
         up = math.sin(math.pi * q / .84) if q < .42 else .5 + .5 * math.cos(math.pi * (q - .42) / .58)   # quick up, soft landing
         at = Vector((x, y + g["inward"] * side * math.sin(math.pi * q), a.z + (b.z - a.z) * e + g["lift"] * up))
-    return at, ry(curve(foot, p)), toe(p)
+    return at, rz(OUT * .6 * side) @ ry(curve(foot, p)), toe(p)
 
 
 def walk(t):
@@ -186,6 +220,7 @@ def run(t):
 
 # ---------- stalk ----------
 STALK = dict(frames=64, stance=.68, speed=1.1, lift=.45, centre=.10, inward=.12, carry=1, flat=.50)
+younger(STALK, .90, .95, 1.2, .08)
 STALK_FOOT = [(0, .02), (.20, .12), (.42, .24), (.56, .46), (.66, .80), (.78, 1.12), (.89, .60), (.97, .08)]
 STALK_TOES = [(0, -.05), (.04, 0), (.51, 0), (.66, .28), (.78, .58), (.89, .26), (.96, -.08)]
 
@@ -244,7 +279,7 @@ def idle(t):
         turn["hand_" + s] = turn["arm_" + s] @ ry(.10 * math.sin(lung - 1.6 + side * .4))
     feet = {}
     for s, dx in (("l", .20), ("r", -.24)):                  # one foot a little ahead, as animals stand
-        feet[s] = (HEAD["toe_" + s] + Vector((dx, 0, 0)), ry(-.10 if s == "l" else .12), Matrix.Identity(3))
+        feet[s] = (HEAD["toe_" + s] + Vector((dx * K, 0, 0)), ry(-.10 if s == "l" else .12), Matrix.Identity(3))
     return turn, off, feet
 
 
@@ -386,7 +421,7 @@ def rest(t):
     for s, side in (("l", 1), ("r", -1)):
         turn["arm_" + s] = turn["chest"] @ ry(-.5)
         turn["hand_" + s] = turn["arm_" + s] @ ry(-.5)
-        feet[s] = (HEAD["toe_" + s] + Vector((.62, .10 * side, 0)), ry(-1.05), Matrix.Identity(3))
+        feet[s] = (HEAD["toe_" + s] + Vector((.62, .10 * side, 0)) * K, ry(-1.05), Matrix.Identity(3))
     return turn, off, feet
 
 
@@ -403,11 +438,99 @@ def drink(t):
     return turn, off + Vector((0, 0, .03 + .01 * dip)), feet
 
 
+# ---------- being young: the grown clips, scaled to shorter bodies and made clumsy ----------
+FRONT = ("chest", "neck1", "neck2", "head", "jaw", "arm_l", "arm_r", "hand_l", "hand_r")
+REACH = {"eat": 0.0, "drink": 0.0, "rest": 0.0}              # set by settle(): how much further down each must go
+SWAY = {"walk": .105, "run": .075, "stalk": .030}
+
+
+def lean(turn, roll, pitch=0.0, yaw=0.0):
+    """Tips the whole body over its feet; the head lags behind and tries to stay level, not quite managing."""
+    for name in turn:
+        k = {"hips": 1, "chest": .85, "neck1": .45, "neck2": .15, "head": -.25, "jaw": -.25}.get(name, .85 if name[0] in "ah" else .6)
+        turn[name] = rz(yaw * k) @ rx(roll * k) @ ry(pitch * (1 if name in FRONT else .3)) @ turn[name]
+
+
+def childlike(name, fn, frames):
+    if not AGE:
+        return fn
+
+    def young(t):
+        turn, off, feet = fn(t)
+        off = off * K
+        w = TAU * t
+        if name in SWAY:
+            a = AGE * SWAY[name]
+            lean(turn, a * math.sin(w - .55), 0, .5 * a * math.sin(w - 1.2))
+            off += Vector((0, 1.1 * a * math.sin(w - .6), -.55 * a * math.cos(2 * w - (2.2 if name == "run" else 1.0)))) * K
+            nod = a * .75
+            for n, lag, k in (("neck1", 1.7, .6), ("neck2", 2.1, .9), ("head", 2.7, .7), ("jaw", 2.7, .7)):
+                turn[n] = ry(nod * k * math.sin(2 * w - lag)) @ turn[n]
+            for i in range(6):
+                turn[f"tail{i + 1}"] = rz(a * (.25 + .22 * i) * math.sin(w - .2 - .5 * i)) @ turn[f"tail{i + 1}"]
+            for s, side in (("l", 1), ("r", -1)):             # little arms flap for balance
+                flap = a * 3.2 * math.sin(2 * w - 1.4) + a * 1.5 * side * math.sin(w)
+                turn["arm_" + s] = turn["arm_" + s] @ ry(-1.5 * a + flap)
+                turn["hand_" + s] = turn["arm_" + s] @ ry(-1.5 * a + .8 * flap)
+        elif name == "idle":
+            tilt = curve([(0, 0), (.17, 0), (.23, .26), (.35, .28), (.41, 0), (.70, 0), (.76, -.24), (.84, -.22), (.90, 0)], t)
+            for n, k in (("neck2", .3), ("head", 1), ("jaw", 1)):
+                turn[n] = turn[n] @ rx(tilt * k * AGE)        # a curious tilt of the head
+            slip = curve([(0, 0), (.50, 0), (.56, 1), (.66, .35), (.74, 0)], t) * AGE   # shifts its weight, tips too far, catches itself
+            wob = math.sin(TAU * 7 * (t - .50))
+            lean(turn, .10 * slip * wob, .05 * slip)
+            off += Vector((0, .10 * slip * wob, -.10 * slip)) * K
+        elif name in ("bite", "headbutt", "tail_swipe", "roar"):
+            hit = {"bite": .47, "headbutt": .50, "tail_swipe": .50, "roar": .30}[name]
+            slip = curve([(0, 0), (hit, 0), (hit + .14, 1), (hit + .30, .5), (1, 0)], t, False) * AGE   # thrown off balance by its own effort
+            wob = math.sin(TAU * 2.5 * (t - hit) * frames / FPS)
+            lean(turn, .10 * slip * wob, .03 * slip)
+            off += Vector((0, .11 * slip * wob, -.05 * slip)) * K
+        if name in ("eat", "drink"):
+            e = REACH[name] * (min(1, max(0, curve(EAT["tracks"]["chest"], t * frames, False) / .38)) if name == "eat" else 1)
+            for n in turn:
+                k = {"hips": .3, "chest": .6, "neck1": .9, "neck2": 1, "head": .7, "jaw": .7}.get(n, .6 if n[0] in "ah" else 0)
+                turn[n] = ry(e * k) @ turn[n]
+        elif name == "rest":
+            off.z += REACH["rest"]
+        return turn, off, feet
+    return young
+
+
+def settle(scene, arm):
+    """Finds how far a young one must bend to get its mouth to the ground, and how low its belly lies."""
+    if not AGE:
+        return
+    ob = scene.objects["rex_game_body"]
+    arm.animation_data_clear()
+    ids = {g.index for g in ob.vertex_groups if g.name in ("head", "jaw")}
+    face = np.array([sum(g.weight for g in v.groups if g.group in ids) > .5 for v in ob.data.vertices])
+    legs = {g.index for g in ob.vertex_groups if g.name.split("_")[0] in ("shin", "meta", "toe")}
+    foot = np.array([sum(g.weight for g in v.groups if g.group in legs) > .05 for v in ob.data.vertices])
+    for name, at, part, lo, hi, want in (("eat", [f / EAT["frames"] for f in (21, 24, 27, 30, 36, 42)], face, -.5, .7, .03), ("drink", [0, .2, .4, .6, .8], face, -.5, .7, .02), ("rest", [.75], ~foot, 0, 1, .0)):
+        if name == "rest":
+            lo, hi = -.9 * K, .7 * K
+        for _ in range(9):
+            REACH[name] = (lo + hi) / 2
+            z = 9
+            for t in at:
+                Body(arm).pose(*CLIPS[name][0](t))
+                bpy.context.view_layer.update()
+                z = min(z, R["posed"](ob)[part, 2].min())
+            deeper = z > want
+            if name == "rest":
+                lo, hi = (lo, REACH[name]) if deeper else (REACH[name], hi)
+            else:
+                lo, hi = (REACH[name], hi) if deeper else (lo, REACH[name])
+        print("DONE settle", name, round(REACH[name], 3), "lowest", round(float(z), 3), flush=True)
+
+
 CLIPS = {"walk": (walk, WALK["frames"], WALK["speed"]), "run": (run, RUN["frames"], RUN["speed"]), "idle": (idle, IDLE["frames"], 0),
          "bite": (lambda t: action(BITE, t), BITE["frames"], 0), "eat": (lambda t: action(EAT, t), EAT["frames"], 0),
          "roar": (lambda t: action(ROAR, t, rumble), ROAR["frames"], 0),
          "headbutt": (lambda t: action(HEADBUTT, t), HEADBUTT["frames"], 0), "tail_swipe": (tail_swipe, TAIL_FRAMES, 0), "stalk": (stalk, STALK["frames"], STALK["speed"]),
          "crouch": (crouch, 96, 0), "rest": (rest, 120, 0), "drink": (drink, 48, 0)}
+CLIPS = {n: (childlike(n, fn, frames), frames, speed) for n, (fn, frames, speed) in CLIPS.items()}
 LOOPS = {"walk": WALK, "run": RUN, "idle": IDLE, "stalk": STALK, "crouch": {}, "rest": {}, "drink": {}}
 
 
@@ -501,7 +624,7 @@ ANGLES = {"behind": ((-.62, 1, .42), 11.8, (-1.4, 0, 2.0)), "wide": ((.55, 1, .1
 
 def aim(cam, view, x):
     d, dist, loc = ANGLES[view]
-    d = Vector(d).normalized()
+    d, dist, loc = Vector(d).normalized(), dist * (1 + .22 * AGE), (loc[0] + .5 * AGE, 0, loc[2] + .75 * AGE)
     cam.location, cam.rotation_euler = Vector(loc) + d * dist + Vector((x, 0, 0)), d.to_track_quat("Z", "Y").to_euler()
 
 
@@ -532,6 +655,7 @@ def main(out, mode, names, save):
     bpy.context.window.scene = scene
     scene.render.fps = FPS
     arm = scene.objects[R["RIG"]]
+    settle(scene, arm)
     for name in CLIPS:
         short = make(arm, name)
         if name in names:
