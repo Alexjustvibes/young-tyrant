@@ -1,7 +1,8 @@
 class_name Egg
 extends RefCounted
 ## The egg you hatch from, seen from the inside: a dim amber membrane full of blood vessels, brighter where it breaks.
-## Each push spreads the cracks and knocks out more of the shell; the last one bursts it into solid pieces
+## Each push is one break, start to finish: the blow, cracks racing out from it, then pieces of shell dropping out one
+## by one, with bits and dust thrown from wherever it gives way. The last push bursts it into solid pieces
 ## that land on the ground and stay there.
 
 const TALL := 1.28   # an egg is taller than it is wide
@@ -14,21 +15,23 @@ var gone := false
 var beat := 0.0
 var glow := 0.0
 var mat: ShaderMaterial
-var holes: Array[Vector4] = []
 var broken := 0.0        # how far the breaks have run, 0 to 1
 var beams: Array[MeshInstance3D] = []
+var jolt := 0.0          # how hard the shell is being shaken just now, 0 to 1, for the camera
+static var bits: Array = []   # [push, x, y, moment, size, chunk]: where shell comes away, in order
+var _bit := 0
+var _loose: Array[Dictionary] = []
+var _shards: MultiMeshInstance3D
+var _dust: MultiMeshInstance3D
+var _rng := RandomNumberGenerator.new()
 var fly: Array[Dictionary] = []
 var _r := .2
 var _nest := Vector3.ZERO  # the middle of the nest, on the ground
 var _play: Callable
 
 # where each push lets the light in: right, up and size, as laid out in build_egg_textures.py
-const BREAKS := [
-	[Vector3(.08, -.06, .045)],
-	[Vector3(.50, .27, .105)],
-	[Vector3(-.55, -.24, .125)],
-	[Vector3(-.20, .33, .215), Vector3(.46, -.34, .095)],
-]
+const BREAKS := [ Vector3(0.65, 0.39, 0.150), Vector3(-0.59, -0.23, 0.190), Vector3(0.63, -0.46, 0.110) ]
+const PUSHES := 4        # one for each break, and one to burst out
 
 const BEAM := "shader_type spatial;
 render_mode unshaded, blend_add, cull_disabled, depth_draw_never, fog_disabled, shadows_disabled;
@@ -68,26 +71,136 @@ func _init(at: Vector3, yaw: float, eye_h: float, play: Callable) -> void:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	group.add_child(mi)
 	pieces = Node3D.new()
+	if bits.is_empty(): bits = (load("res://assets/egg/breaks.json") as JSON).data
+	_rng.seed = 5
+	_shards = _cloud(_shard_mesh(), SHARD, 220)
+	var card := QuadMesh.new()
+	card.size = Vector2.ONE
+	_dust = _cloud(card, DUST, 120)
+
+func _cloud(mesh: Mesh, code: String, most: int) -> MultiMeshInstance3D:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = most
+	mm.visible_instance_count = 0
+	var q := MultiMeshInstance3D.new()
+	q.multimesh = mm
+	var m := ShaderMaterial.new()
+	m.shader = Shader.new()
+	m.shader.code = code
+	q.material_override = m
+	q.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	q.custom_aabb = AABB(Vector3.ONE * -2, Vector3.ONE * 4)
+	group.add_child(q)
+	return q
+
+## a jagged, slightly cupped flake of shell, about one unit across
+static func _shard_mesh() -> ArrayMesh:
+	var rim: Array[Vector3] = [Vector3(-.52, .02, .10), Vector3(-.12, -.05, -.46), Vector3(.30, -.02, -.30), Vector3(.55, .05, .16), Vector3(.02, -.03, .40)]
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var tri := func(a: Vector3, b: Vector3, c: Vector3, side: float) -> void:
+		for p: Vector3 in [a, b, c]:
+			st.set_normal((c - a).cross(b - a).normalized())
+			st.set_uv(Vector2(side, 0))
+			st.add_vertex(p)
+	var up := Vector3(0, .09, 0)
+	for i in rim.size():
+		var a := rim[i]
+		var b := rim[(i + 1) % rim.size()]
+		tri.call(Vector3(0, .05, 0) + up, a + up, b + up, 0.0)
+		tri.call(Vector3(0, .05, 0), b, a, 1.0)
+		tri.call(a, b, b + up, 2.0)
+		tri.call(a, b + up, a + up, 2.0)
+	return st.commit()
+
+const SHARD := "shader_type spatial;
+render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
+varying float side;
+void vertex() { side = UV.x; }
+void fragment() {
+	vec3 c = side < .5 ? vec3(.62, .48, .30) : (side < 1.5 ? vec3(.66, .36, .16) : vec3(.95, .80, .56));
+	float lit = .30 + .85 * pow(abs(dot(normalize(NORMAL), normalize(vec3(.35, .75, .55)))), 1.3);   // daylight from the holes
+	ALBEDO = c * lit * COLOR.rgb;
+}"
+const DUST := "shader_type spatial;
+render_mode unshaded, blend_add, depth_draw_never, cull_disabled, fog_disabled, shadows_disabled;
+void vertex() {
+	float s = length(MODEL_MATRIX[0].xyz);
+	MODELVIEW_MATRIX = VIEW_MATRIX * mat4(INV_VIEW_MATRIX[0] * s, INV_VIEW_MATRIX[1] * s, INV_VIEW_MATRIX[2] * s, MODEL_MATRIX[3]);
+}
+void fragment() {
+	float d = length(UV - .5) * 2.0;
+	ALBEDO = vec3(1.0, .74, .42) * COLOR.a * pow(max(0.0, 1.0 - d), 1.6);
+}"
+
+static func _ahead(x: float, y: float) -> Vector3:
+	var out := Vector2(x, y).length()
+	var k := sqrt(1.0 - out * out / 4.0)
+	return Vector3(1.0 - out * out / 2.0, y * k, x * k)
+
+## shell coming away at one place: flakes thrown inward and falling, and a breath of dust
+func _give(b: Array) -> void:
+	var d := _ahead(b[1], b[2])
+	var from := Vector3(d.x, d.y * TALL, d.z) * _r * .94
+	var chunk: bool = b[5] > 0
+	var big: float = b[4]
+	for i in (13 if chunk else 3):
+		var away := Vector3(_rng.randfn(), _rng.randfn(), _rng.randfn()) * .5
+		var s := _r * (big * _rng.randf_range(.45, 1.0) if chunk and i < 3 else _rng.randf_range(.018, .055 if chunk else .034))
+		var speed := _rng.randf_range(.25, .9) if chunk else _rng.randf_range(.08, .35)
+		_loose.append({ dust = false, p = from + away * _r * big * (1.0 if chunk else .4), v = (-d * .55 + away * .8 + Vector3.UP * .35) * speed * _r * 5.0,
+			b = Basis(Quaternion.from_euler(Vector3(_rng.randf(), _rng.randf(), _rng.randf()) * TAU)), axis = (away + Vector3(.01, 0, 0)).normalized(), spin = _rng.randf_range(3, 13), s = s, t = 0.0, life = 1.5, tone = _rng.randf_range(.7, 1.15) })
+	for i in (7 if chunk else 1):
+		var away := Vector3(_rng.randfn(), _rng.randfn(), _rng.randfn()) * .5
+		_loose.append({ dust = true, p = from * .97 + away * _r * big, v = (-d * .5 + away * .7) * _r * _rng.randf_range(.3, 1.1), s = _r * (_rng.randf_range(.16, .34) if chunk else .09), t = 0.0, life = _rng.randf_range(.7, 1.5) if chunk else .6, tone = .20 if chunk else .16 })
+	if chunk:
+		jolt = maxf(jolt, minf(1.0, .35 + big * 4))
+		_play.call("snap" if b[3] * 3 - floorf(b[3] * 3) < .05 else "click", clampf(d.z, -1, 1) * .7, .45 + big * 2.5)
+
+func _fly_bits(dt: float) -> void:
+	jolt = maxf(0, jolt - dt * 4.5)
+	var a := 0
+	var c := 0
+	var keep: Array[Dictionary] = []
+	for q in _loose:
+		q.t += dt
+		if q.t > q.life or q.p.y < -_r * 2.2: continue
+		keep.append(q)
+		q.p += q.v * dt
+		if q.dust:
+			q.v *= maxf(0, 1 - dt * 2.2)
+			if c < 120:
+				var u: float = q.t / q.life
+				_dust.multimesh.set_instance_transform(c, Transform3D(Basis().scaled(Vector3.ONE * q.s * (.4 + 1.3 * sqrt(u))), q.p))
+				_dust.multimesh.set_instance_color(c, Color(1, 1, 1, q.tone * minf(1, u * 8) * pow(1 - u, 1.5)))
+				c += 1
+		else:
+			q.v.y -= 9.0 * _r * dt
+			q.b = Basis(q.axis, q.spin * dt) * q.b
+			if a < 220:
+				_shards.multimesh.set_instance_transform(a, Transform3D(q.b.scaled(Vector3.ONE * q.s), q.p))
+				_shards.multimesh.set_instance_color(a, Color(q.tone, q.tone, q.tone))
+				a += 1
+	_loose = keep
+	_shards.multimesh.visible_instance_count = a
+	_dust.multimesh.visible_instance_count = c
+
+## still breaking from the last push: the next must wait, so that each break is seen whole
+func busy() -> bool: return n > 0 and n < PUSHES and broken < n / 3.0 - .05
 
 ## chips(world_position) throws a few flakes. Returns true when you are out.
 func push(chips: Callable) -> bool:
-	if n >= 5: return false
+	if n >= PUSHES: return false
 	n += 1
-	_play.call("snap", 0.0, .5 + n * .1)
-	if n < 5:
-		for h: Vector3 in BREAKS[n - 1]:
-			var out := Vector2(h.x, h.y).length()
-			var k := sqrt(1.0 - out * out / 4.0)
-			var d := Vector3(1.0 - out * out / 2.0, h.y * k, h.x * k)
-			holes.append(Vector4(d.x, d.y, d.z, h.z))
-			_beam(d, h.z)
-			chips.call(group.to_global(Vector3(d.x, d.y * TALL, d.z) * _r * .9))
-		var list: Array = holes.duplicate()
-		while list.size() < 8: list.append(Vector4.ZERO)
-		mat.set_shader_parameter("holes", PackedVector4Array(list))
-		mat.set_shader_parameter("hole_count", holes.size())
+	_play.call("snap", 0.0, .6 + n * .1)
+	if n < PUSHES:
+		_beam(_ahead(BREAKS[n - 1].x, BREAKS[n - 1].y), BREAKS[n - 1].z)
 		return false
 	group.visible = false
+	for i in 16: chips.call(group.to_global(Vector3(_rng.randf_range(-.2, 1), _rng.randf_range(-.5, 1), _rng.randf_range(-1, 1)).normalized() * _r))
 	_burst()
 	_play.call("rustle", 0.0, .6)
 	return true
@@ -95,16 +208,26 @@ func push(chips: Callable) -> bool:
 func step(dt: float) -> void:
 	t += dt
 	beat += dt
-	if beat > 1.15 and n < 5:   # you hear your heart; the light does not move with it
+	if beat > 1.15 and n < PUSHES:   # you hear your heart; the light does not move with it
 		beat = 0
 		_play.call("heart", 0.0, 1.0)
-	glow = lerpf(glow, .20 + n * .05, minf(1, dt * 1.2))
-	broken = move_toward(broken, minf(1, n * .25), dt * .55)
+	glow = lerpf(glow, .20 + minf(n, 3) * .06, minf(1, dt * 1.2))
+	broken = move_toward(broken, minf(1, n / 3.0), dt * .27)
+	while _bit < bits.size() and bits[_bit][3] <= broken:
+		if n < PUSHES: _give(bits[_bit])
+		_bit += 1
+	_fly_bits(dt)
+	var list := PackedVector4Array()
+	for i in 8:
+		var k := smoothstep(.25, .95, broken * 3 - i) if i < 3 else 0.0
+		var d := _ahead(BREAKS[i].x, BREAKS[i].y) if i < 3 else Vector3.ZERO
+		list.append(Vector4(d.x, d.y, d.z, BREAKS[i].z * k if i < 3 else 0.0))
+		if i < beams.size():
+			(beams[i].material_override as ShaderMaterial).set_shader_parameter("power", beams[i].get_meta("full") * k)
+	mat.set_shader_parameter("holes", list)
+	mat.set_shader_parameter("hole_count", 3)
 	mat.set_shader_parameter("glow", glow)
 	mat.set_shader_parameter("open", broken)
-	for b in beams:
-		var m: ShaderMaterial = b.material_override
-		m.set_shader_parameter("power", lerpf(m.get_shader_parameter("power"), b.get_meta("full"), minf(1, dt * 3)))
 	var done := true
 	for f in fly:
 		f.t += dt
@@ -118,7 +241,7 @@ func step(dt: float) -> void:
 			f.down = true
 			_play.call("click", 0.0, .22)
 		if u < 1: done = false
-	if n >= 5 and done: gone = true
+	if n >= PUSHES and done: gone = true
 
 ## a shaft of daylight from a hole, falling across the inside of the shell in front of you
 func _beam(d: Vector3, size: float) -> void:

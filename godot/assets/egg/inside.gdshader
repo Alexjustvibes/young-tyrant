@@ -20,7 +20,7 @@ void fragment() {
 	vec4 b = texture(breaks, uv);
 
 	float soak = 0.0;
-	for (int i = 0; i < hole_count; i++) soak += (.25 + 1.9 * holes[i].w) * exp(-max(0.0, distance(d, holes[i].xyz) - holes[i].w) * 4.2);
+	for (int i = 0; i < hole_count; i++) soak += (.25 + 1.9 * holes[i].w) * smoothstep(0.0, .06, holes[i].w) * exp(-max(0.0, distance(d, holes[i].xyz) - holes[i].w) * 4.2);
 	float far = smoothstep(.25, 1.25, length(q));
 	float light = (glow * (1.0 - .72 * far) + soak * .42) * (.62 + .76 * v.b);
 	vec3 amber = mix(vec3(.92, .235, .018), vec3(.62, .060, .012), clamp(far * .9 + (1.0 - v.b) * .35, 0.0, 1.0));
@@ -37,6 +37,6 @@ void fragment() {
 	float hole = (b.b - .5) * .20;
 	float lip = (1.0 - smoothstep(.004, .011, hole)) * grown;        // the broken thickness of the shell
 	col = mix(col, vec3(.80, .50, .24) * (.35 + light), lip * .85);
-	col += vec3(1.0, .42, .09) * exp(-max(gap, 0.0) * 75.0) * grown * .22;
+	col += vec3(1.0, .42, .09) * exp(-max(gap, 0.0) * 60.0) * grown * .09;
 	ALBEDO = mix(col, vec3(1.0, .90, .70) * 1.3, lit);
 }

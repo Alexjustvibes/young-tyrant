@@ -558,6 +558,96 @@ def settle(scene, arm):
         print("DONE settle", name, round(REACH[name], 3), "lowest", round(float(z), 3), flush=True)
 
 
+# ---------- begging: only the young do these ----------
+def limp(f, frames, g, feet_at):
+    """Shared by the leaps: tracks as in action(), but the feet have their own paths and the arms flap."""
+    turn, off, _ = action(dict(frames=frames, tracks=g), f / frames)
+    at = lambda k: curve(g[k], f, False) if k in g else 0
+    for s, side in (("l", 1), ("r", -1)):
+        out = at("flap")
+        turn["arm_" + s] = turn["arm_" + s] @ rx(side * .8 * out) @ ry(-.5 * out)
+        turn["hand_" + s] = turn["arm_" + s] @ rx(side * .5 * at("wrist")) @ ry(-.5 * at("wrist"))
+    sway = at("sway")
+    lean(turn, sway)
+    off = off * K + Vector((0, at("hy"), 0)) * K
+    _, _, stood = idle(0)
+    feet = {}
+    for s, side in (("l", 1), ("r", -1)):
+        dx, dy, dz, heel, toe = feet_at(s)
+        p, meta, _ = stood[s]
+        blend = min(1, min(f, frames - f) / 3)
+        q, bent = p + Vector((dx, dy * side, dz)) * K, rz(OUT * side * blend) @ ry(toe)
+        claw = Vector((CLAW.x, CLAW.y * side, CLAW.z))
+        q.z += max(0, claw.z - (bent @ claw).z - (q.z - p.z))       # claws never go through the ground: the foot peels up off them
+        feet[s] = (q, ry(heel) @ meta, bent)
+    return turn, off, feet
+
+
+JUMP = dict(frames=26, tracks=dict(        # squats, springs straight up with its legs tucked, lands too hard and sits back
+    hx=[(0, 0), (6, -.10), (9, .16), (13, .12), (17, -.06), (20, -.16), (26, 0)],
+    hz=[(0, 0), (6, -.62), (8, -.05), (12.5, 1.25), (16.5, .02), (19, -.74), (22.5, .06), (26, 0)],
+    hips=[(0, 0), (6, .22), (9, -.22), (13, -.05), (17, .10), (19, .24), (23, -.06), (26, 0)],
+    chest=[(0, 0), (6, .20), (9, -.18), (13, -.10), (17, .08), (19.5, .28), (23, -.06), (26, 0)],
+    neck1=[(0, 0), (6, .10), (9, -.30), (13, -.26), (17, -.12), (20, .34), (23.5, -.10), (26, 0)],
+    neck2=[(0, 0), (6, -.10), (9, -.34), (13, -.30), (17, -.20), (20.5, .30), (24, -.10), (26, 0)],
+    head=[(0, 0), (6, -.30), (10, -.20), (13, -.28), (17, -.10), (21, .26), (24, -.08), (26, 0)],
+    jaw=[(0, 0), (26, 0)], yaw=[(0, 0), (26, 0)], roll=[(0, 0), (13, .10), (20, -.12), (26, 0)],
+    tail=[(0, 0), (6, -.10), (10, .22), (14, .02), (18, -.24), (22, .10), (26, 0)], arms=[(0, 0), (6, .35), (10, -.5), (19, .2), (26, 0)],
+    flap=[(0, 0), (6, -.2), (9, 1.1), (11.5, .1), (14, 1.2), (16.5, .2), (19, .9), (26, 0)], wrist=[(0, 0), (7, -.2), (10, 1), (12.5, 0), (15, 1), (17.5, 0), (20, .7), (26, 0)],
+    sway=[(0, 0), (13, .07), (18, .02), (20.5, -.14), (23.5, .06), (26, 0)], hy=[(0, 0), (17, 0), (20.5, .12), (23.5, -.05), (26, 0)]))
+AIR = [(0, 0), (7.4, 0), (9, .34), (12.5, 1.70), (15.2, .52), (16.5, 0), (26, 0)]
+
+
+def jump(t):
+    f = t * JUMP["frames"]
+
+    def feet_at(s):
+        q = f + (.5 if s == "l" else -.3) if 7 < f < 18 else f      # not quite together
+        up = curve(AIR, q, False)
+        tuck = min(1, up / 1.4)
+        return (.10 * tuck + curve([(0, 0), (15, 0), (16.5, .10), (22, .10), (26, 0)], q, False), .16 * curve([(0, 0), (9, 0), (16.5, 1), (22, 1), (26, 0)], q, False), up,
+                curve([(0, 0), (6, .12), (8, .85), (12, .95), (15, .1), (16.5, -.10), (19, .10), (26, 0)], q, False), curve([(0, 0), (6.5, 0), (7.6, .3), (9, .9), (13, .7), (16, -.1), (17, 0), (26, 0)], q, False))
+    return limp(f, JUMP["frames"], JUMP["tracks"], feet_at)
+
+
+# Two hurried steps, the right toe catches, it pitches on to its chest, saves itself with a wide lunge and staggers upright.
+STUMBLE = dict(frames=36, speed=2.6, tracks=dict(
+    hx=[(0, 0), (5, .10), (11, .34), (16, .62), (21, .28), (27, -.10), (36, 0)],
+    hz=[(0, 0), (3, .06), (6, -.10), (11, -.42), (16, -.80), (20, -.52), (25, .04), (30, -.12), (36, 0)],
+    hips=[(0, 0), (6, .08), (11, .34), (16, .48), (21, .16), (26, -.12), (31, .03), (36, 0)],
+    chest=[(0, 0), (6, .06), (11, .30), (16, .42), (21, .14), (26, -.14), (31, .03), (36, 0)],
+    neck1=[(0, 0), (6, -.06), (11, -.02), (15.5, .22), (20, -.18), (26, -.16), (31, .05), (36, 0)],
+    neck2=[(0, 0), (6, -.06), (11, -.30), (15.5, -.05), (20, -.30), (26, -.10), (31, .06), (36, 0)],
+    head=[(0, 0), (6, 0), (11, -.52), (16, -.50), (19, -.10), (23, .22), (28, -.10), (36, 0)],
+    jaw=[(0, 0), (36, 0)], yaw=[(0, 0), (11, .10), (17, -.10), (23, .28), (26, -.26), (29, .16), (32, -.06), (36, 0)],
+    roll=[(0, 0), (12, .14), (18, -.16), (24, .16), (28, -.10), (36, 0)],
+    tail=[(0, 0), (6, 0), (11, .30), (16, .44), (22, -.18), (28, .10), (36, 0)], arms=[(0, 0), (8, .2), (12, -.7), (18, -.5), (24, .3), (36, 0)],
+    flap=[(0, 0), (7, .3), (11, 1.4), (14, .5), (17, 1.5), (20, .4), (23, 1.2), (27, .2), (30, .5), (36, 0)], wrist=[(0, 0), (8, .1), (12, 1), (15, .2), (18, 1.1), (21, .1), (24, .8), (36, 0)],
+    sway=[(0, 0), (6, .08), (12, -.13), (18, .16), (24, -.17), (29, .10), (33, -.03), (36, 0)], hy=[(0, 0), (6, .05), (12, -.14), (18, .10), (24, -.16), (29, .06), (36, 0)]))
+_GO = STUMBLE["speed"] * STUMBLE["frames"] / FPS                      # how far it gets, in its own metres
+STEPS = {   # each foot: (lifts, lands, how far along it lands, how high, how wide)
+    "l": [(0, 5, .30, .42, .1), (12.5, 18, .74, .70, .55), (27, 32, 1.0, .30, 0)],
+    "r": [(4.5, 9.5, .27, .16, .1), (10.5, 14, .52, .34, .35), (20.5, 26, .97, .55, .30), (31.5, 35, 1.0, .10, 0)]}
+
+
+def stumble(t):
+    f = t * STUMBLE["frames"]
+
+    def feet_at(s):
+        x, wide, up, heel, toe = 0, 0, 0, 0, 0
+        for a, b, far, high, w in STEPS[s]:
+            if f >= b:
+                x, wide = far, w
+            elif f > a:
+                u = (f - a) / (b - a)
+                e = u * u * (3 - 2 * u)
+                x, wide = x + (far - x) * e, wide + (w - wide) * e
+                up = high * math.sin(math.pi * u) ** .8
+                heel, toe = .85 * math.sin(math.pi * min(1, u * 1.15)) - .15 * u * math.sin(math.pi * u), .7 * math.sin(math.pi * u) * (1 - u)
+        return (x * _GO - STUMBLE["speed"] * f / FPS) / K, wide, up / K, heel, toe
+    return limp(f, STUMBLE["frames"], STUMBLE["tracks"], feet_at)
+
+
 CLIPS = {"walk": (walk, WALK["frames"], WALK["speed"]), "run": (run, RUN["frames"], RUN["speed"]), "idle": (idle, IDLE["frames"], 0),
          "bite": (lambda t: action(BITE, t), BITE["frames"], 0), "eat": (lambda t: action(EAT, t), EAT["frames"], 0),
          "roar": (lambda t: action(ROAR, t, rumble), ROAR["frames"], 0),
@@ -565,6 +655,8 @@ CLIPS = {"walk": (walk, WALK["frames"], WALK["speed"]), "run": (run, RUN["frames
          "crouch": (crouch, 96, 0), "rest": (rest, 120, 0), "drink": (drink, 48, 0)}
 if not AGE:
     CLIPS["trudge"] = (trudge, TRUDGE["frames"], TRUDGE["speed"])
+else:
+    CLIPS["jump"], CLIPS["stumble"] = (jump, JUMP["frames"], 0), (stumble, STUMBLE["frames"], 0)
 CLIPS = {n: (childlike(n, fn, frames), frames, speed) for n, (fn, frames, speed) in CLIPS.items()}
 LOOPS = {"walk": WALK, "run": RUN, "idle": IDLE, "stalk": STALK, "trudge": TRUDGE, "crouch": {}, "rest": {}, "drink": {}}
 

@@ -236,7 +236,7 @@ func show_chapter(n: int) -> void:
 	if n == 1: view.start_hatch()
 
 func hatch_push() -> void:
-	if sim.hatch == null: return
+	if sim.hatch == null or (view.egg and view.egg.busy()): return
 	sim.hatch.n += 1
 	sim.shake = .12
 	sim.punch = .3
@@ -353,8 +353,8 @@ func _process(delta: float) -> void:
 		hud_t = .1
 		if sim.mode != "title":
 			if sim.hatch != null:
-				var words := ["Push", "Push", "Push harder", "Push harder", "Break out"]
-				prompts = [{ k = "interact", label = words[mini(4, int(sim.hatch.n))], act = hatch_push }]
+				var words := ["Push", "Push", "Push harder", "Break out"]
+				prompts = [{ k = "interact", label = words[mini(3, int(sim.hatch.n))], act = hatch_push }]
 			else: prompts = sim.verbs()
 			hud.refresh(prompts, sim.track_at() if prompts.is_empty() else "", pad_on, Input.mouse_mode != Input.MOUSE_MODE_CAPTURED)
 		sfx.ambience(sim.night, sim.raining(), sim.near_water(sim.p.x, sim.p.y, 3), .5 + sin(sim.wind * 3) * .5, .1)

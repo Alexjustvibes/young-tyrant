@@ -1433,10 +1433,10 @@ func push_egg() -> bool:
 
 func step_hatch(dt: float) -> void:
 	if not egg: return
-	if egg.n < 5: egg.group.global_position = cam.global_position   # you are curled up in the middle of it
+	if egg.n < Egg.PUSHES: egg.group.global_position = cam.global_position   # you are curled up in the middle of it
 	egg.step(dt)
-	nest_view.visible = egg.n >= 5   # nothing outside can show through the shell
-	if egg.n >= 5: cam_dip *= maxf(0, 1 - dt * 4)
+	nest_view.visible = egg.n >= Egg.PUSHES   # nothing outside can show through the shell
+	if egg.n >= Egg.PUSHES: cam_dip *= maxf(0, 1 - dt * 4)
 	if egg.gone:
 		egg.group.queue_free()
 		egg = null

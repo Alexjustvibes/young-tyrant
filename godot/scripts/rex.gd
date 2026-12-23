@@ -10,9 +10,9 @@ const LOOPS := ["idle", "walk", "run", "stalk", "crouch", "rest", "drink", "eat"
 ## The three ages. to: the largest scale each is used for (they match the Baby, Juvenile and Subadult stages).
 ## stride: metres a second at full size and normal speed. The rest are places on the model, in its own metres.
 const FORMS := {
-	chick = { to = .27, skin = "chick_colour", eyes = "chick_eyes", stride = { walk = 2.13, run = 6.01, stalk = 1.21 }, light = Color(.92, .86, .78), iris = Color(.80, .68, .52), H = 3.59, chest = Vector3(.89, 3.03, 0), jaw = Vector3(3.44, 4.31, 0), hl = 2.83, hh = 1.6, bw = 1.65 },
-	youngster = { to = .60, skin = "youngster_colour", eyes = "youngster_eyes", stride = { walk = 2.03, run = 6.18, stalk = 1.13 }, light = Color(.92, .88, .82), iris = Color(.70, .58, .42), H = 3.27, chest = Vector3(.89, 2.81, 0), jaw = Vector3(3.33, 3.9, 0), hl = 2.25, hh = 1.3, bw = 1.4 },
-	tyrant = { to = INF, skin = "skin_colour", eyes = "eyes", stride = { walk = 2.0, run = 6.5, stalk = 1.1, trudge = 1.4 }, H = 3.1, chest = Vector3(.9, 2.7, 0), jaw = Vector3(3.3, 3.66, 0), hl = 1.8, hh = 1.0, bw = 1.22 },
+	chick = { to = .27, skin = "chick_colour", eyes = "chick_eyes", stride = { walk = 2.13, run = 6.01, stalk = 1.21 }, light = Color(.92, .86, .78), iris = Color(.80, .68, .52), eye = Color(.40, .20, .055), pupil = .73, H = 3.59, chest = Vector3(.89, 3.03, 0), jaw = Vector3(3.44, 4.31, 0), hl = 2.83, hh = 1.6, bw = 1.65 },
+	youngster = { to = .60, skin = "youngster_colour", eyes = "youngster_eyes", stride = { walk = 2.03, run = 6.18, stalk = 1.13 }, light = Color(.92, .88, .82), iris = Color(.70, .58, .42), eye = Color(.66, .44, .13), pupil = .56, H = 3.27, chest = Vector3(.89, 2.81, 0), jaw = Vector3(3.33, 3.9, 0), hl = 2.25, hh = 1.3, bw = 1.4 },
+	tyrant = { to = INF, skin = "skin_colour", eyes = "eyes", stride = { walk = 2.0, run = 6.5, stalk = 1.1, trudge = 1.4 }, eye = Color(.80, .56, .17), pupil = .54, H = 3.1, chest = Vector3(.9, 2.7, 0), jaw = Vector3(3.3, 3.66, 0), hl = 1.8, hh = 1.0, bw = 1.22 },
 }
 const IMPACT := { bite = 14 / 24.0, tail_swipe = 15 / 24.0, headbutt = 16 / 24.0 }   # when each blow lands in its clip
 const FEATHERS_SEEN := 110.0   # metres; past this the painted skin underneath is enough
@@ -20,6 +20,29 @@ const FEATHERS_SEEN := 110.0   # metres; past this the painted skin underneath i
 static var enabled := true     # off: the old block-built rex, to compare
 static var _scenes: Dictionary = {}
 static var _mats: Dictionary = {}
+static var _balls: Dictionary = {}   # for each age: where its eyeballs sit
+
+## Over the model's own coarse eyes: a true ball, its pupil at the pole.
+const EYEBALL := """shader_type spatial;
+uniform vec3 iris : source_color = vec3(.5);
+uniform vec3 middle : source_color = vec3(.01);
+uniform float pupil = .6;
+uniform float rim = .12;
+varying vec3 q;
+void vertex() { q = normalize(VERTEX); }
+float n(float a) { return fract(sin(a * 91.7) * 4375.5); }
+void fragment() {
+	float r = acos(clamp(q.y, -1.0, 1.0));
+	float a = (atan(q.z, q.x) + PI) / TAU * 88.0;
+	float streak = mix(n(floor(a)), n(mod(floor(a) + 1.0, 88.0)), smoothstep(0.0, 1.0, fract(a)));
+	vec3 col = iris * mix(.6, 1.2, streak * .4 + .6 * smoothstep(1.05, .7, r));
+	col = mix(col, iris * rim, smoothstep(.88, 1.12, r));
+	ALBEDO = mix(middle, col, smoothstep(pupil - .03, pupil + .03, r));
+	ROUGHNESS = .06;
+	SPECULAR = .6;
+}"""
+var _eyes: Array[MeshInstance3D] = []
+var _gaze: Array[Vector3] = []       # which way each looks at rest, on the resting model
 
 var form := "tyrant"
 var stride: Dictionary = FORMS.tyrant.stride
@@ -132,6 +155,7 @@ static func build(L: float, o: Dictionary) -> Node3D:
 	coat.visibility_range_end = maxf(25.0, FEATHERS_SEEN * float(o.get("scale", 1.0)))
 	coat.visibility_range_end_margin = 3.0
 	for b: String in ["neck1", "neck2", "head"]: r._neck.append(r.skel.find_bone(b))
+	r._fit_eyes(F, o.get("milky", false) and name == "tyrant")
 	r._jaw = r.skel.find_bone("jaw")
 	var k := L / LENGTH
 	r.H = float(F.H) * k
@@ -143,6 +167,74 @@ static func build(L: float, o: Dictionary) -> Node3D:
 	root.set_meta("u", r.u)
 	root.set_meta("rig", r)
 	return root
+
+func _fit_eyes(F: Dictionary, milky: bool) -> void:
+	if not _balls.has(form):
+		var A := _body.mesh.surface_get_arrays(2)
+		var V: PackedVector3Array = A[Mesh.ARRAY_VERTEX]
+		var UV: PackedVector2Array = A[Mesh.ARRAY_TEX_UV]
+		var found := []
+		for side: float in [-1.0, 1.0]:
+			var pts: Array[Vector3] = []
+			var u := 0.0
+			for i in V.size():
+				if V[i].z * side > 0: pts.append(V[i]); u += UV[i].x
+			var mid := Vector3.ZERO
+			for v in pts: mid += v / pts.size()
+			var rad := 0.0
+			for turn in 200:   # the ball these points lie on
+				rad = 0.0
+				for v in pts: rad += v.distance_to(mid) / pts.size()
+				var pull := Vector3.ZERO
+				for v in pts: pull += (v - mid) * (1.0 - rad / v.distance_to(mid)) / pts.size()
+				mid += pull
+			found.append([mid, rad * 1.01, side, u / pts.size() > .5])
+		_balls[form] = found
+	var hold := BoneAttachment3D.new()
+	skel.add_child(hold)
+	hold.bone_name = "head"
+	for e: Array in _balls[form]:
+		var cloudy: bool = milky and e[3]
+		var key := "%s ball %s" % [form, cloudy]
+		if not _mats.has(key):
+			var m := ShaderMaterial.new()
+			if not _mats.has("ball"):
+				_mats.ball = Shader.new()
+				_mats.ball.code = EYEBALL
+			m.shader = _mats.ball
+			m.set_shader_parameter("iris", Color(.80, .82, .75) if cloudy else F.eye)
+			m.set_shader_parameter("middle", Color(.68, .73, .70) if cloudy else Color(.02, .02, .02))
+			m.set_shader_parameter("rim", .8 if cloudy else .12)
+			m.set_shader_parameter("pupil", F.pupil)
+			_mats[key] = m
+		var shape := form + " ball mesh"
+		if not _mats.has(shape):
+			var b := SphereMesh.new()
+			b.radius = e[1]; b.height = e[1] * 2; b.radial_segments = 64; b.rings = 32
+			_mats[shape] = b
+		var ball := MeshInstance3D.new()
+		ball.mesh = _mats[shape]
+		ball.material_override = _mats[key]
+		ball.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ball.visibility_range_end = 40.0   # further off the eyes under them will do
+		hold.add_child(ball)
+		_eyes.append(ball)
+		_gaze.append(Vector3(.10, .04, e[2]).normalized())
+		_roll_eye(_eyes.size() - 1, _gaze[-1])
+
+func _roll_eye(i: int, y: Vector3) -> void:
+	var x := y.cross(Vector3.UP).normalized()
+	_eyes[i].transform = skel.get_bone_global_rest(_neck[2]).affine_inverse() * Transform3D(Basis(x, y, x.cross(y)), _balls[form][i][0])
+
+## Turns the eyes toward a place in the world, as far as they go (radians). For cutscenes, after the head is set.
+func watch(p: Vector3, limit: float) -> void:
+	var b := _neck[2]
+	var q := skel.get_bone_global_rest(b) * (skel.get_bone_global_pose(b).affine_inverse() * (skel.global_transform.affine_inverse() * p))
+	for i in _eyes.size():
+		var to := (q - (_balls[form][i][0] as Vector3)).normalized()
+		var off := _gaze[i].angle_to(to)
+		if off > 1.7: to = _gaze[i]; off = 0.0   # on its other side
+		_roll_eye(i, _gaze[i] if off < .001 else _gaze[i].slerp(to, minf(1.0, limit / off)))
 
 ## A point that rides on a bone but keeps the animal's own axes: +x forward, +y up. Holds things in metres.
 func _mount(bone: String, at: Vector3) -> Node3D:
