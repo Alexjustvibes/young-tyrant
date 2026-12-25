@@ -54,19 +54,19 @@ func _run() -> void:
 	main.toggle_map()
 	await frames(2)
 
-	# 3. Dynamic RDR2 HUD fades out during calm healthy play and peeks on demand
+	# 3. Minimalist HUD: minimap stays off HUD, need icons only appear when very low (or when peeking)
 	sim.p.hp = 100.0; sim.p.food = 90.0; sim.p.water = 90.0; sim.p.cond.clear()
 	sim.rain_end = 0.0; sim.next_rain = sim.time + 9999.0
 	main.hud.set_hud_mode(true)
 	main.hud._hud_peek_t = 0.0
-	await frames(90)   # ~3 seconds of calm healthy play
-	ok("Dynamic HUD fades vitals down when calm & healthy", main.hud.stats.modulate.a < 0.25, "alpha %.2f" % main.hud.stats.modulate.a)
+	await frames(60)
+	ok("Minimap stays off HUD and healthy play hides need icons", not main.hud.minimap.visible and main.hud._hud_alpha < 0.05, "vis=%s a=%.2f" % [str(main.hud.minimap.visible), main.hud._hud_alpha])
 	main.hud.peek_hud(4.0)
 	await frames(25)
-	ok("Peeking HUD fades vitals & minimap cleanly back in", main.hud.stats.modulate.a > 0.75 and main.hud.minimap.modulate.a > 0.75, "v=%.2f m=%.2f" % [main.hud.stats.modulate.a, main.hud.minimap.modulate.a])
+	ok("Peeking HUD fades icons & clock cleanly back in (minimap stays hidden)", main.hud._hud_alpha > 0.75 and main.hud.clock.modulate.a > 0.75 and not main.hud.minimap.visible, "v=%.2f c=%.2f" % [main.hud._hud_alpha, main.hud.clock.modulate.a])
 	main.hud.set_hud_mode(false)
-	await frames(5)
-	ok("HUD always-on option keeps bars fully visible", is_equal_approx(main.hud.stats.modulate.a, 1.0))
+	await frames(25)
+	ok("HUD always-on option keeps need icons visible", main.hud._hud_alpha > 0.75)
 
 	# 4. Day 2 → Day 3 progression, subtle morning growth, and Dawn checkpoint save/load
 	sim.F.thief = { choice = "attack", way = "fight", egg_lost = false, day = 2 }

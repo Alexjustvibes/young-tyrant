@@ -68,23 +68,80 @@ static func log_at(b: int, tx: int, ty: int, seed: int) -> Array:
 	var odds: float = { WorldGen.FOREST: .010, WorldGen.MUD: .030, WorldGen.BEACH: .018, WorldGen.SWAMP: .012, WorldGen.BURNED: .03 }.get(b, 0.0)
 	if odds == 0.0 or WorldGen.fhash(tx * 3 + 1, ty * 5, seed + 41) >= odds: return []
 	if not tree_at(b, tx, ty, seed).is_empty(): return []
-	return [.8 + .6 * WorldGen.fhash(tx, ty, seed + 43), WorldGen.fhash(tx, ty, seed + 47) * TAU]
+	# Angle matches put() in build(): WorldGen.fhash(tx, ty, 31) * TAU
+	return [.8 + .6 * WorldGen.fhash(tx, ty, seed + 43), WorldGen.fhash(tx, ty, 31) * TAU]
 
 static func spot(tx: int, ty: int, s: int) -> Vector2:
 	return Vector2((tx + WorldGen.fhash(tx, ty * 3 + s, 11)) * T, (ty + WorldGen.fhash(tx * 7 + s, ty, 13)) * T)
 
-## Calls fn(x, y, radius) for everything solid on this tile.
+## Calls fn(x, y, radius) for everything solid on this tile: trees, fallen logs, thick-stemmed plants (cycads, williamsonias), and rocks.
 static func solid(b: int, tx: int, ty: int, seed: int, fn: Callable) -> void:
 	var t := tree_at(b, tx, ty, seed)
+	var l := log_at(b, tx, ty, seed) if t.is_empty() else []
 	if not t.is_empty():
 		var p := spot(tx, ty, 0)
 		fn.call(p.x, p.y, t[2])
-		return
-	var l := log_at(b, tx, ty, seed)
-	if not l.is_empty():
+	elif not l.is_empty():
 		var p := spot(tx, ty, 0)
-		var d := Vector2(cos(l[1]), sin(l[1])) * float(l[0]) / M
-		for k: float in [-2.1, -1.3, -.5, .3, 1.1, 1.9, 2.5]: fn.call(p.x + d.x * k, p.y + d.y * k, (.42 + (.2 if k > 2 else 0.0)) * l[0] / M)
+		var yaw := float(l[1])
+		# Godot Basis(Vector3.UP, yaw) maps +X to (cos(yaw), 0, -sin(yaw))
+		var d := Vector2(cos(yaw), -sin(yaw)) * float(l[0]) * 1.12 / M
+		for k: float in [-2.2, -1.4, -0.6, 0.2, 1.0, 1.8, 2.5]:
+			fn.call(p.x + d.x * k, p.y + d.y * k, (.44 + (.24 if k > 1.8 else 0.0)) * float(l[0]) * 1.12 / M)
+	if b <= WorldGen.DEEP: return
+	if b == WorldGen.FERN or b == WorldGen.FOREST:
+		var open := b == WorldGen.FERN
+		var drift := smoothstep(.34, .66, WorldGen.vnoise(tx / 3.1, ty / 3.1, seed + 61))
+		for s in (7 if open else 5):
+			if s == 0 and not (t.is_empty() and l.is_empty()): continue
+			var h := WorldGen.fhash(tx * 7 + s, ty, seed + 71)
+			var r := WorldGen.fhash(tx + s * 13, ty * 3 + s, seed + 23)
+			if h < lerpf(.10, .92, drift) * (1.0 if open else .8): continue
+			if h > (.985 if open else .988):
+				var p := spot(tx, ty, s)
+				var tall := .9 + r * .8
+				fn.call(p.x, p.y, 0.34 * (tall / 1.58) / M)
+			elif open and h > .979:
+				var p := spot(tx, ty, s)
+				var tall := 1.6 + r * .8
+				fn.call(p.x, p.y, 0.36 * (tall / 2.21) / M)
+		return
+	for s in 3:
+		var h := WorldGen.fhash(tx * 3 + s, ty, seed)
+		var r := WorldGen.fhash(tx + s * 13, ty * 3 + s, seed + 23)
+		match b:
+			WorldGen.FLATS:
+				if s == 0 and h < .035:
+					var p := spot(tx, ty, s)
+					var tall := .7 + r * .7
+					fn.call(p.x, p.y, 0.36 * (tall / 1.58) / M)
+				elif s == 0 and h < .06:
+					var p := spot(tx, ty, s)
+					var tall := 1.3 + r * .9
+					fn.call(p.x, p.y, 0.36 * (tall / 2.21) / M)
+				elif s == 1 and h < .08:
+					var p := spot(tx, ty, s)
+					var tall := .18 + r * r * .9
+					fn.call(p.x, p.y, maxf(0.24, 1.05 * tall) / M)
+			WorldGen.UPLAND:
+				if s < 2 and h < .13:
+					var p := spot(tx, ty, s)
+					var tall := .22 + r * r * r * 2.2
+					fn.call(p.x, p.y, maxf(0.26, 1.08 * tall) / M)
+				elif s == 0 and h < .15:
+					var p := spot(tx, ty, s)
+					var tall := .7 + r * .4
+					fn.call(p.x, p.y, 0.34 * (tall / 1.58) / M)
+			WorldGen.CLIFF:
+				if s == 0 and h < .6:
+					var p := spot(tx, ty, s)
+					var tall := 1.8 + h * 5.0
+					fn.call(p.x, p.y, 1.08 * tall / M)
+			WorldGen.BEACH:
+				if s == 1 and h < .03:
+					var p := spot(tx, ty, s)
+					var tall := .2 + r * .5
+					fn.call(p.x, p.y, maxf(0.24, 1.05 * tall) / M)
 
 # ---------------- shapes and surfaces ----------------
 static func _load() -> void:

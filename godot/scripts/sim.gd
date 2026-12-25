@@ -148,6 +148,37 @@ func near_water(x: float, y: float, r: int) -> bool:
 func in_water(x: float, y: float) -> bool:
 	var k: String = biome_at(x, y).k
 	return k == "shallow" or k == "swamp"
+## True only when standing in water or right at the shoreline edge (not 4-8 m back on dry land).
+func at_water_edge(x: float, y: float, max_dist: float = -1.0) -> bool:
+	if biome_at(x, y).drink: return true
+	var lim := max_dist if max_dist > 0.0 else (2.6 + p_size() * 0.25)
+	var lim2 := lim * lim
+	var tx := floori(x / T)
+	var ty := floori(y / T)
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			if dx == 0 and dy == 0: continue
+			var X := tx + dx
+			var Y := ty + dy
+			if X < 0 or Y < 0 or X >= W or Y >= H: continue
+			if not BIOME[w.t[Y * W + X]].drink: continue
+			var cx := clampf(x, float(X * T), float((X + 1) * T))
+			var cy := clampf(y, float(Y * T), float((Y + 1) * T))
+			var ddx := x - cx
+			var ddy := y - cy
+			if ddx * ddx + ddy * ddy <= lim2: return true
+	return false
+## True when (x, y) is safely inside water with margin away from sloping dry banks so fish never clip onto land.
+func is_fish_water(x: float, y: float, margin: float = 5.0) -> bool:
+	if swim_map.is_empty(): return false
+	if swim_map[t_idx(x, y)] != 1: return false
+	if margin <= 0.0: return true
+	for o: Vector2 in [Vector2(margin, 0), Vector2(-margin, 0), Vector2(0, margin), Vector2(0, -margin)]:
+		var nx := x + o.x
+		var ny := y + o.y
+		if nx < T or ny < T or nx >= (W - 1) * T or ny >= (H - 1) * T: return false
+		if swim_map[t_idx(nx, ny)] != 1: return false
+	return true
 static func scale_of(g: float) -> float: return 0.08 + 0.92 * g / 100.0
 func p_scale() -> float: return scale_of(p.growth)
 func p_size() -> float: return Species.ALL.trex.sz * p_scale()
@@ -255,22 +286,36 @@ func random_tile(test: Callable, avoid: Variant, min_d: float, tries: int = 800)
 	return null
 func spawn_group(sp: String, avoid: Variant, min_d: float, at: Variant = null, n0: int = 0) -> Array[Ent]:
 	var S: Dictionary = Species.ALL[sp]
+	var is_fish := sp == "gar" or sp == "bowfin"
 	var pos: Variant = at
 	if pos == null:
-		pos = random_tile(func(k: String, x: float, y: float) -> bool: return S.biomes.has(k) and (sp != "croc" or w.depth[t_idx(x, y)] > 0.45) and Vector2(x, y).distance_to(nest_pos()) > keep_off(sp), avoid, min_d)
+		pos = random_tile(func(k: String, x: float, y: float) -> bool: return S.biomes.has(k) and (sp != "croc" or w.depth[t_idx(x, y)] > 0.45) and (not is_fish or is_fish_water(x, y, 5.0)) and Vector2(x, y).distance_to(nest_pos()) > keep_off(sp), avoid, min_d)
 	var out: Array[Ent] = []
 	if pos == null: return out
 	var n := n0 if n0 else int(S.group[0]) + floori(rng.randf() * (int(S.group[1]) - int(S.group[0]) + 1))
 	var g := next_id
+	var lead_dir := rng.randf() * 6.28
 	for i in n:
 		var a := rng.randf() * 6.28
-		var r := (8 + rng.randf() * (8 if S.sz < 6 else 20)) if i else 0.0
+		var r := (4.0 + rng.randf() * 6.0 if is_fish else (8 + rng.randf() * (8 if S.sz < 6 else 20))) if i else 0.0
 		var young := (sp == "edmonto" or sp == "trike") and i > 1 and chance(0.45)
 		var sc := R(0.35, 0.5) if young else R(0.85, 1.1)
 		var x: float = pos.x + cos(a) * r
 		var y: float = pos.y + sin(a) * r
-		var e := ent(sp, x, y, { g = g, leader = i == 0, scale = sc, calf = young })
-		if not can_walk(e, x, y):
+		var e := ent(sp, x, y, { g = g, leader = i == 0, scale = sc, calf = young, dir = lead_dir })
+		if is_fish and i > 0:
+			var row := int((i + 1) / 2)
+			var side := -1.0 if i % 2 == 1 else 1.0
+			e.off = Vector2(-float(row) * R(3.4, 5.2), side * float(row) * R(2.6, 4.2))
+			var fx: float = pos.x + e.off.x * cos(lead_dir) - e.off.y * sin(lead_dir)
+			var fy: float = pos.y + e.off.x * sin(lead_dir) + e.off.y * cos(lead_dir)
+			if is_fish_water(fx, fy, 4.0):
+				e.x = fx
+				e.y = fy
+			else:
+				e.x = pos.x
+				e.y = pos.y
+		elif not can_walk(e, x, y) or (is_fish and not is_fish_water(x, y, 4.0)):
 			e.x = pos.x
 			e.y = pos.y
 		out.append(e)
@@ -652,23 +697,81 @@ func wake() -> void:
 	if not p.asleep: return
 	p.asleep = false
 	time_scale = 1
-## trunks and fallen logs are solid for you. The view plants from the same place, so what you see is what you bump into
+## Trees, fallen logs, thick-stemmed plants, and rocks are solid. The view plants from the same place, so what you see is what you bump into.
 func trunks(x: float, y: float, fn: Callable) -> void:
 	var X := floori(x / T)
 	var Y := floori(y / T)
+	var hm: Variant = F.get("home")
 	for ty in range(Y - 1, Y + 2):
 		for tx in range(X - 1, X + 2):
 			if tx < 0 or ty < 0 or tx >= W or ty >= H or scene.path.has(Vector2i(tx, ty)): continue
-			Flora.solid(w.t[ty * W + tx], tx, ty, seed, fn)
+			var b := w.t[ty * W + tx]
+			Flora.solid(b, tx, ty, seed, func(sx: float, sy: float, r: float) -> void:
+				if hm != null and Vector2(sx - hm.x, sy - hm.y).length() < 11.0 and Flora.tree_at(b, tx, ty, seed).is_empty(): return
+				fn.call(sx, sy, r))
+func _push_circle(cx: float, cy: float, min_d: float) -> void:
+	var dx := p.x - cx
+	var dy := p.y - cy
+	var d2 := dx * dx + dy * dy
+	if d2 >= min_d * min_d: return
+	var d := sqrt(d2)
+	var nx := (dx / d) if d > 0.01 else cos(p.yaw + PI)
+	var ny := (dy / d) if d > 0.01 else sin(p.yaw + PI)
+	var X := cx + nx * min_d
+	var Y := cy + ny * min_d
+	if biome_at(X, Y).walk:
+		p.x = X
+		p.y = Y
 func bump() -> void:
-	trunks(p.x, p.y, func(x: float, y: float, r: float) -> void:
-		var d := maxf(0.01, Vector2(p.x - x, p.y - y).length())
-		if d < r:
-			var X := x + (p.x - x) / d * r
-			var Y := y + (p.y - y) / d * r
-			if biome_at(X, Y).walk:
-				p.x = X
-				p.y = Y)
+	var pr := maxf(0.85, p_size() * 0.11)
+	var st := stage()
+	for _pass in 2:
+		trunks(p.x, p.y, func(x: float, y: float, r: float) -> void:
+			_push_circle(x, y, r + pr))
+		# Solid props: Stage 3 territory stumps and Stage 0 solid landmarks (bones, skull, rotting log)
+		if st == 3:
+			for m in marks:
+				_push_circle(float(m.x), float(m.y), 3.3 + pr)
+		if st == 0:
+			for s in spots:
+				var k: String = String(s.kind)
+				var sr := 3.0 if k == "bones" else (2.5 if k == "skull" else (2.3 if k == "beetle" else 0.0))
+				if sr > 0.0: _push_circle(float(s.x), float(s.y), sr + pr)
+		# Solid live land animals and carcasses (capsule along spine so body shape is accurate)
+		for e in ents:
+			if e.dead or e.hidden: continue
+			if carry != null and carry.by == e: continue
+			if e.swimmer and e.sp != "croc": continue
+			var dx := p.x - e.x
+			var dy := p.y - e.y
+			var sz := size_of(e)
+			var bound := sz * 0.55 + pr + 2.0
+			if dx * dx + dy * dy > bound * bound: continue
+			if e.sp == "carcass":
+				_push_circle(e.x, e.y, clampf(sz * 0.34, 1.0, 4.8) + pr)
+				continue
+			var fwd := Vector2(cos(e.dir), sin(e.dir))
+			var hl := sz * (0.16 if sz > 5.0 else 0.09)
+			var proj := clampf(dx * fwd.x + dy * fwd.y, -hl, hl)
+			var cx := e.x + fwd.x * proj
+			var cy := e.y + fwd.y * proj
+			var er := maxf(0.85, sz * (0.10 if e.sp == "trex" else 0.13))
+			_push_circle(cx, cy, er + pr)
+func _bump_ent(e: Ent) -> void:
+	if e.swimmer or e.raid: return
+	var er := maxf(0.75, size_of(e) * 0.09)
+	trunks(e.x, e.y, func(sx: float, sy: float, r: float) -> void:
+		var dx := e.x - sx
+		var dy := e.y - sy
+		var need := r + er
+		var d2 := dx * dx + dy * dy
+		if d2 < need * need:
+			var d := maxf(0.01, sqrt(d2))
+			var nx := sx + dx / d * need
+			var ny := sy + dy / d * need
+			if can_walk(e, nx, ny):
+				e.x = nx
+				e.y = ny)
 ## Small animals go round the eggs in the nest, not through them.
 func round_eggs(o: Variant, half: float) -> void:
 	if not F.get("eggs", 0) or stage() != 0: return
@@ -679,19 +782,19 @@ func round_eggs(o: Variant, half: float) -> void:
 		if d.length() < gap:
 			d = (d if d.length() > .01 else Vector2.DOWN).normalized() * gap
 			o.x = q.x + d.x; o.y = q.y + d.y
-## A sibling comes up to you, not into you: it backs off, quickly but not at a bound, until no part of it is in your eyes.
+## Keep a sibling from clipping directly into the camera eye without sliding it backwards while it walks.
 func keep_clear(e: Ent, dt: float) -> void:
-	if stage() != 0 or play_fight != null or carry != null: return
+	if stage() != 0 or play_fight != null or carry != null or e.moving: return
 	var fwd := Vector2(cos(e.dir), sin(e.dir))
 	var to_me := Vector2(p.x - e.x, p.y - e.y)
-	var on := fwd * clampf(to_me.dot(fwd), -size_of(e) * .5, size_of(e) * .48)   # the nearest part of it, tail to snout
+	var on := fwd * clampf(to_me.dot(fwd), -size_of(e) * .45, size_of(e) * .42)
 	var off := to_me - on
-	var gap := size_of(e) * .30
+	var gap := size_of(e) * .20
 	if off.length() >= gap: return
 	var way := -off.normalized() if off.length() > .05 else (-fwd if to_me.dot(fwd) >= 0 else fwd)
-	if to_me.dot(fwd) > size_of(e) * .3: way = (way - fwd).normalized()
-	var k := minf(gap - off.length(), 14.0 * dt)
-	e.x += way.x * k; e.y += way.y * k
+	var k := minf(gap - off.length(), 8.0 * dt)
+	if can_walk(e, e.x + way.x * k, e.y + way.y * k):
+		e.x += way.x * k; e.y += way.y * k
 ## Nobody stands where you are looking from: for the title, where nothing moves and the view turns all the way round.
 func stand_clear() -> void:
 	for e in ents:
@@ -729,15 +832,18 @@ func update_player(dt: float) -> void:
 	var inst_turn := (absf(dyaw) / maxf(0.01, dt)) if absf(dyaw) < 1.2 else 0.0
 	p.turn_rate = lerpf(p.turn_rate, inst_turn, minf(1.0, dt * 10.0))
 	if p.tumble_cd > 0.0: p.tumble_cd = maxf(0.0, p.tumble_cd - dt)
+	if p.nuzzle_t > 0.0: p.nuzzle_t = maxf(0.0, p.nuzzle_t - dt)
+	if p.sleep_t > 0.0: p.sleep_t = maxf(0.0, p.sleep_t - dt)
 	var f := input_f
 	var s := input_s
 	if carry != null or p.busy != null or p.sniffing > time or p.tumble_t > 0.0:
 		f = 0; s = 0
 	var len := Vector2(f, s).length()
 	p.moving = len > 0.1
-	if p.asleep and (p.moving or not nightish()):
+	var is_morning := frac() >= 0.22 and frac() < 0.70
+	if p.asleep and ((p.moving and p.sleep_t <= 0.0) or is_morning):
 		wake()
-		if not nightish():
+		if is_morning:
 			toast("Morning.")
 			ui.dawn(day())
 	var sprinting := p.moving and input_run and not p.winded and not p.crouch and not has("broken") and not p.meat and p.tumble_t <= 0.0
@@ -860,7 +966,7 @@ func update_player(dt: float) -> void:
 		toast("Crouch (%s) in deep cover and keep still to heal." % ui.key_name("crouch"))
 	if p.eating != null: eat(p.eating, dt)
 	if p.drinking:
-		if not near_water(p.x, p.y, 1) or p.water >= 99.5: p.drinking = false
+		if not at_water_edge(p.x, p.y) or p.water >= 99.5: p.drinking = false
 		else: p.water = minf(100, p.water + 20 * dt)
 	if p.busy != null:
 		var b: Dictionary = p.busy
@@ -990,6 +1096,7 @@ func move_to(e: Ent, tx: float, ty: float, speed: float, dt: float) -> bool:
 				moved = true
 				break
 	e.moving = moved
+	if moved and not e.swimmer and dist(e, p) < 420.0: _bump_ent(e)
 	e.stuck = 0.0 if moved else e.stuck + dt
 	if not moved:
 		e.wait = 0
@@ -1678,12 +1785,23 @@ func play_hit() -> void:
 	toast("You won the play fight.")
 	if stage() == 0: goal_add("play")
 	elif not F.claw: learn_claw()
+func _start_nuzzle(e: Ent, dur: float = 2.2) -> void:
+	e.nuzzle_start = time
+	e.cuddle = time + dur
+	e.head_t = time + dur + 0.4
+	p.nuzzle_dur = 1.65
+	p.nuzzle_t = 1.65
+	p.nuzzle_dir = 1.0 if rel_angle(e) >= 0.0 else -1.0
+	punch = maxf(punch, 0.22)
+	ui.rumble(0.14, 0.28, 130)
+	var mx := lerpf(p.x, e.x, 0.55)
+	var my := lerpf(p.y, e.y, 0.55)
+	ui.burst(mx, my, 0.22 + p_scale() * 0.6, { n = 5, color = "#e4d4b0", spread = 0.35, up = 0.35, size = 0.018, grav = 0.8 })
 func nuzzle(e: Ent) -> void:
 	set_do(e, "", 0)
 	say("chirp", e, 0.9)
 	ui.play("croon", 0, 0.3)
-	e.head_t = time + 3; e.cuddle = time + 3; punch = 0.25
-	ui.rumble(0.15, 0.3, 120)
+	_start_nuzzle(e, 2.2)
 	if time > e.nuz_t:
 		e.nuz_t = time + 40
 		p.hp = minf(100, p.hp + 5)
@@ -1969,6 +2087,7 @@ func spook(e: Ent, d: float, see: float, near: float, dt: float, mx: float) -> b
 ## Four times a second: does it see or smell you, and what does it make of you?
 func perceive(e: Ent, d: float, dt: float) -> void:
 	if d > 460.0 and e.mood == 0: return
+	if p.asleep and in_safe_nest() and not e.raid: return
 	var S: Dictionary = e.S
 	var st: int = F.stage
 	var ps := p_size()
@@ -2250,16 +2369,119 @@ func stalk(e: Ent, dt: float, d: float) -> void:
 		toast("Ambush!")
 
 # =============== fish ===============
+func _nearest_fish_water(x: float, y: float) -> Variant:
+	var s: Variant = find_spot(x, y, func(X: int, Y: int) -> bool: return is_fish_water(X * T + 8.0, Y * T + 8.0, 5.0), 14, 1)
+	return s if s != null else _nearest_water(x, y)
+func _fish_escape_spot(from: Variant, e: Ent) -> Vector2:
+	var base := ang_to(from, e)
+	var best := Vector2(e.x, e.y)
+	var best_score := -1e9
+	for off: float in [0.0, 0.35, -0.35, 0.75, -0.75, 1.2, -1.2, 1.75, -1.75, 2.4, -2.4, PI]:
+		var a := base + off
+		for dist_try: float in [78.0, 56.0, 38.0]:
+			var tx := e.x + cos(a) * dist_try
+			var ty := e.y + sin(a) * dist_try
+			if not is_fish_water(tx, ty, 5.0): continue
+			# Check midpoint too so we don't cut across a dry peninsula
+			if not is_fish_water((e.x + tx) * 0.5, (e.y + ty) * 0.5, 4.0): continue
+			var away_d := Vector2(tx - from.x, ty - from.y).length()
+			var score := away_d - absf(off) * 14.0
+			if score > best_score:
+				best_score = score
+				best = Vector2(tx, ty)
+			break
+	return best
+func _flee_fish_school(e: Ent, from: Variant) -> void:
+	var L := e if e.leader else leader_of(e)
+	if L == null: L = e
+	var target := _fish_escape_spot(from, L)
+	var esc_dir := atan2(target.y - L.y, target.x - L.x)
+	for o in group_of(L):
+		o.state = "flee"
+		o.flee_t = time + R(2.0, 2.8)
+		o.jump = null
+		o.hop = 0.0
+		var ox := 0.0
+		var oy := 0.0
+		if o != L and o.off != null:
+			ox = o.off.x * cos(esc_dir) - o.off.y * sin(esc_dir)
+			oy = o.off.x * sin(esc_dir) + o.off.y * cos(esc_dir)
+		var tx := target.x + ox
+		var ty := target.y + oy
+		if not is_fish_water(tx, ty, 4.5):
+			tx = target.x
+			ty = target.y
+		o.tx = tx
+		o.ty = ty
+func _pick_fish_cruise(e: Ent) -> void:
+	for k in 12:
+		var spread := 1.1 if k < 6 else TAU
+		var a := e.dir + (rng.randf() - 0.5) * spread
+		var r := R(28.0, 74.0)
+		var tx := e.x + cos(a) * r
+		var ty := e.y + sin(a) * r
+		if is_fish_water(tx, ty, 5.0) and is_fish_water((e.x + tx) * 0.5, (e.y + ty) * 0.5, 4.0):
+			e.tx = tx
+			e.ty = ty
+			return
+	var safe: Variant = _nearest_fish_water(e.x, e.y)
+	if safe != null:
+		e.tx = safe.x
+		e.ty = safe.y
+func _swim_step(e: Ent, tx: float, ty: float, speed: float, dt: float) -> bool:
+	var dx := tx - e.x
+	var dy := ty - e.y
+	var d := Vector2(dx, dy).length()
+	if d < maxf(2.0, speed * dt):
+		e.moving = false
+		return true
+	var ang := atan2(dy, dx)
+	e.dir += wrap_angle(ang - e.dir) * minf(1.0, dt * (8.0 if e.running else 4.5))
+	var step := speed * dt
+	var nx := e.x + cos(e.dir) * step
+	var ny := e.y + sin(e.dir) * step
+	if is_fish_water(nx, ny, 4.0):
+		e.x = nx
+		e.y = ny
+		e.moving = true
+		return false
+	# Try direct vector or steering toward deeper water — never onto dry land
+	for off: float in [0.0, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6]:
+		var ta := ang + off
+		var cx := e.x + cos(ta) * step
+		var cy := e.y + sin(ta) * step
+		if is_fish_water(cx, cy, 4.0):
+			e.x = cx
+			e.y = cy
+			e.dir = ta
+			e.moving = true
+			return false
+	e.moving = false
+	return true
 func think_fish(e: Ent, dt: float, d: float) -> void:
 	var S: Dictionary = e.S
 	e.running = false
+	# Keep fish strictly inside water away from sloping banks
+	if not is_fish_water(e.x, e.y, 3.5):
+		var ws: Variant = _nearest_fish_water(e.x, e.y)
+		if ws != null:
+			var a := ang_to(e, ws)
+			var step: float = float(S.run) * 0.75 * dt
+			var nx := e.x + cos(a) * step
+			var ny := e.y + sin(a) * step
+			if swim_map[t_idx(nx, ny)] == 1:
+				e.x = nx
+				e.y = ny
+			e.dir += wrap_angle(a - e.dir) * minf(1.0, dt * 6.0)
+			e.moving = true
+			return
 	if e.jump != null:
 		var j: Dictionary = e.jump
 		j.t += dt
 		e.hop = sin(PI * minf(1, j.t / 0.8)) * (0.75 if e.sp == "gar" else 0.5)
-		var x := e.x + cos(e.dir) * 7 * dt
-		var y := e.y + sin(e.dir) * 7 * dt
-		if can_walk(e, x, y):
+		var x := e.x + cos(e.dir) * 6.5 * dt
+		var y := e.y + sin(e.dir) * 6.5 * dt
+		if is_fish_water(x, y, 4.5):
 			e.x = x
 			e.y = y
 		if j.t >= 0.8:
@@ -2271,36 +2493,52 @@ func think_fish(e: Ent, dt: float, d: float) -> void:
 				ui.burst(e.x, e.y, 0, { n = 8, color = "#cfe4e6", spread = 0.6, up = 1.6, size = 0.04 })
 		return
 	if d < 260:
-		if chance(dt * (0.07 if raining() else 0.035)):
+		if is_fish_water(e.x, e.y, 6.5) and e.state != "flee" and chance(dt * (0.06 if raining() else 0.03)):
 			e.jump = { t = 0.0 }
 			ui.ripple(e.x, e.y, 1)
 			return
 		if chance(dt * (0.35 if raining() else 0.22)): ui.ripple(e.x, e.y, 1.1 if e.sp == "gar" else 0.6)
+	# Flee together as a school into deeper water when approached (whether wading or walking up to the bank)
+	var scare_r := (42.0 if in_water(p.x, p.y) else 28.0) + p_size() * 0.4
+	if e.state != "flee" and d < scare_r and (not p.crouch or d < 16.0) and (p.moving or d < 18.0):
+		_flee_fish_school(e, p)
+		ui.ripple(e.x, e.y, 1.4 if e.sp == "gar" else 0.9)
 	if e.state == "flee":
 		e.running = true
-		if move_to(e, e.tx, e.ty, S.run, dt) or time > e.flee_t: e.state = "wander"
+		if _swim_step(e, e.tx, e.ty, S.run, dt) or time > e.flee_t:
+			e.state = "wander"
+			e.wait = 0.2
 		return
-	if d < 34 + p_size() * 0.4 and p.moving and not p.crouch and in_water(p.x, p.y) and chance(dt * 3):
-		flee(e, p, 1.6)
-		return
-	e.wait -= dt
 	var L: Ent = e
 	if not e.leader:
 		L = leader_of(e)
 		if L == null:
 			e.leader = true
 			L = e
-	if e.wait <= 0:   # stand still and they drift back
-		e.wait = R(1.5, 4)
-		if e == L:
-			if d < 120 and not p.moving and in_water(p.x, p.y):
-				e.tx = p.x + (rng.randf() - 0.5) * 50
-				e.ty = p.y + (rng.randf() - 0.5) * 50
-			else: pick_wander(e, 60)
-		else:
-			e.tx = L.x + (rng.randf() - 0.5) * 26
-			e.ty = L.y + (rng.randf() - 0.5) * 26
-	move_to(e, e.tx, e.ty, S.speed * 1.4, dt)
+	if e == L:
+		e.wait -= dt
+		if e.wait <= 0.0 or Vector2(e.tx - e.x, e.ty - e.y).length() < 6.0 or not is_fish_water(e.tx, e.ty, 4.5):
+			e.wait = R(2.2, 4.8)
+			_pick_fish_cruise(e)
+		if _swim_step(e, e.tx, e.ty, S.speed * 1.45, dt):
+			e.wait = 0.0
+	else:
+		if e.off == null:
+			var side := -1.0 if (e.id & 1) == 0 else 1.0
+			e.off = Vector2(-R(3.5, 11.0), side * R(2.5, 8.5))
+		var ox: float = e.off.x * cos(L.dir) - e.off.y * sin(L.dir)
+		var oy: float = e.off.x * sin(L.dir) + e.off.y * cos(L.dir)
+		var gx := L.x + ox
+		var gy := L.y + oy
+		if not is_fish_water(gx, gy, 4.0):
+			gx = L.x
+			gy = L.y
+		var dist_slot := Vector2(gx - e.x, gy - e.y).length()
+		var spd: float = float(S.speed) * (2.2 if dist_slot > 14.0 else 1.5)
+		_swim_step(e, gx, gy, spd, dt)
+		# Gently align heading with leader when in formation so the whole school glides together
+		if dist_slot < 10.0:
+			e.dir += wrap_angle(L.dir - e.dir) * minf(1.0, dt * 4.0)
 ## the water near you is never empty: some close enough to see, more further off
 func stock_river() -> void:
 	var heads: Array[Ent] = []
@@ -2308,7 +2546,7 @@ func stock_river() -> void:
 		if not e.dead and (e.sp == "bowfin" or e.sp == "gar") and e.leader: heads.append(e)
 	for e in ents:
 		if e.sp == "bowfin" and dist(e, p) > 900: e.dead = true
-	for band: Array in [[22.0, 150.0, 2], [120.0, 430.0, 7]]:
+	for band: Array in [[26.0, 150.0, 2], [120.0, 430.0, 7]]:
 		var n := 0
 		for e in heads:
 			if dist(e, p) < band[1]: n += 1
@@ -2319,7 +2557,7 @@ func stock_river() -> void:
 			var x := p.x + cos(a) * dd
 			var y := p.y + sin(a) * dd
 			var b: String = biome_at(x, y).k
-			if b == "shallow" or b == "swamp":
+			if (b == "shallow" or b == "swamp") and is_fish_water(x, y, 5.0):
 				spawn_group("gar" if chance(0.3) else "bowfin", null, 0, Vector2(x, y))
 				break
 
@@ -2352,6 +2590,7 @@ func kin_eat(e: Ent, dt: float) -> void:
 		e.meal = null
 		if e.share_thanks:
 			e.share_thanks = false
+			e.nuzzle_start = time
 			e.head_t = time + 3.5
 			e.cuddle = time + 3.5
 			say("chirp", e, 0.9)
@@ -2375,10 +2614,30 @@ func kin_eat(e: Ent, dt: float) -> void:
 		toast("Your sibling finishes eating and nudges your flank.")
 	if c.meat <= 0: c.dead = true
 func follow(e: Ent, dt: float, d: float, near: float, side: float) -> void:
-	if d > near + 8:
-		e.running = d > near + 45
-		move_to(e, p.x - cos(p.yaw) * near * 0.8 - sin(p.yaw) * near * 0.6 * side, p.y - sin(p.yaw) * near * 0.8 + cos(p.yaw) * near * 0.6 * side, 24 + p.growth * 0.06 if e.running else 7 + p.growth * 0.06, dt)
-	else: e.moving = false
+	var stop_d := near + 3.5
+	var start_d := near + 13.5
+	if not e.follow_go:
+		if d <= start_d:
+			e.moving = false
+			e.running = false
+			e.follow_pause = maxf(0.0, e.follow_pause - dt)
+			return
+		e.follow_go = true
+	if d <= stop_d:
+		e.follow_go = false
+		e.moving = false
+		e.running = false
+		e.follow_pause = R(2.2, 4.4)
+		return
+	# Walk independently toward a natural spot beside the player (using approach angle, NOT player camera yaw)
+	var from_p := ang_to(p, e)
+	var slot_a := from_p + side * 0.28
+	var gx := p.x + cos(slot_a) * near
+	var gy := p.y + sin(slot_a) * near
+	e.running = d > near + 36.0
+	var walk_spd := (5.4 + p.growth * 0.08) if e.tag == "sibling" else (7.0 + p.growth * 0.06)
+	var run_spd := (12.5 + p.growth * 0.12) if e.tag == "sibling" else (24.0 + p.growth * 0.06)
+	move_to(e, gx, gy, run_spd if e.running else walk_spd, dt)
 # ---- family life: they have their own things to do
 func near2(e: Ent, x: float, y: float, r: float) -> bool: return Vector2(x - e.x, y - e.y).length() < r
 func spot_near(x: float, y: float, r0: float, r1: float) -> Variant:
@@ -2651,9 +2910,9 @@ func think_sib(e: Ent, dt: float, d: float) -> void:
 		e.meal = p.eating
 		return
 	if e.head_t > time:
-		if e.cuddle > time and dist(e, p) > contact(e, p) + 3:
+		if e.cuddle > time and dist(e, p) > contact(e, p) + 3.5:
 			e.running = false
-			move_to(e, p.x, p.y, 9 + p.growth * 0.1, dt)
+			move_to(e, p.x, p.y, 6.2 + p.growth * 0.08, dt)
 		else: face(e, p, dt)
 		return
 	if p.asleep:
@@ -2662,8 +2921,7 @@ func think_sib(e: Ent, dt: float, d: float) -> void:
 	# Gentle sibling checks on you automatically if you are hurt
 	if F.stage == 0 and e.nature == "gentle" and p.hp < 75.0 and d < 120.0 and time > e.nuz_t:
 		e.nuz_t = time + 55.0
-		e.head_t = time + 3.5
-		e.cuddle = time + 3.5
+		_start_nuzzle(e, 2.4)
 		say("chirp", e, 0.7)
 		p.hp = minf(100.0, p.hp + 4.0)
 		return
@@ -2694,8 +2952,8 @@ func think_sib(e: Ent, dt: float, d: float) -> void:
 				face(e, big_near, dt, 4.0)
 				if chance(dt * 0.2): say("chirp", e, 0.7)
 			return
-		follow(e, dt, d, 13.0 + e.slot * 4.0, side)
-		if not e.moving: e.act = "sniff"
+		follow(e, dt, d, 11.0 + e.slot * 3.5, side)
+		if not e.moving and e.follow_pause <= 0.0: e.act = "sniff"
 		if chance(dt * 0.05): Story.record_habit(self, "family_bond", 0.08)
 		return
 	# juveniles drift apart: a little further off each day
@@ -3446,12 +3704,24 @@ func drop_meat() -> void:
 		dy = p.y
 	carcass(dx, dy, p.meat, p.meat_sp).known = true
 	p.meat = 0
-func nest_tag() -> bool: return dist(p, nest_pos()) < 24
+func nest_tag() -> bool: return dist(p, nest_pos()) < 36
+func in_safe_nest() -> bool:
+	var h: Variant = F.get("home")
+	return (F.stage == 0 and nest_tag()) or (h != null and Vector2(h.x - p.x, h.y - p.y).length() < 48.0)
+func can_sleep_now() -> bool:
+	var sleep_time := night or frac() >= 0.73
+	return sleep_time and in_safe_nest() and not in_fight() and play_fight == null
 func go_sleep() -> void:
 	p.asleep = true
-	time_scale = 8
+	p.sleep_t = 0.45
+	time_scale = 36
 	p.crouch = false
-	quiet = minf(quiet, 10)
+	p.eating = null
+	p.drinking = false
+	quiet = 0.0
+	var m := find_tag("mother")
+	if m != null and m.job == "pickup" and nest_tag():
+		m.job = "idle"
 
 # =============== what you can do right now: the buttons that show up when you are close enough ===============
 func name_of(e: Ent) -> String:
@@ -3467,12 +3737,16 @@ func is_hostile(e: Ent) -> bool:
 	return e.state == "confront" or e.mood > 1 or (e.state == "fight" and e.target == p)
 func _press(out: Array[Dictionary], label: String, fn: Callable, k: String = "interact") -> void:
 	out.append({ k = k, label = label, act = fn })
+func interact_reach(e: Ent) -> float:
+	if e.sp == "carcass":
+		return 3.5 + 3.0 + sqrt(e.max_meat) * 0.30 + p_size() * 0.32
+	return 3.5 + e.S.sz * e.scale * 0.44 + p_size() * 0.35
 ## Each entry: { k: the button ("interact", "bite" or "carry"), label, act: Callable }
 func verbs() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	var st: int = F.stage
 	if carry != null or p.asleep or p.busy != null: return out
-	# what you are looking at, with a longer arm for things that are sizing you up
+	# what you are looking at, with a longer arm only for things sizing you up
 	var best: Ent = null
 	var bs := 1e9
 	var keep := 1e9
@@ -3483,10 +3757,11 @@ func verbs() -> Array[Dictionary]:
 		if dx * dx + dy * dy > 180.0 * 180.0: continue
 		var hostile := is_hostile(e)
 		var d := sqrt(dx * dx + dy * dy)
-		var r := reach(e) * (1.4 if e.sp != "carcass" and size_of(e) < 6 else 1.0) + (55.0 if hostile else 16.0 if Rules.WARY.has(e.sp) and not kin(e) else 0.0)
+		var base_r := reach(e) if (hostile or e.sp == "carcass" and p.eating == e) else interact_reach(e)
+		var r := base_r * (1.2 if e.sp != "carcass" and size_of(e) < 6 else 1.0) + (50.0 if hostile else 10.0 if Rules.WARY.has(e.sp) and not kin(e) else 0.0)
 		if d > r: continue
 		var a := absf(rel_angle(e))
-		if a > 0.8 and d > 8: continue
+		if a > 0.72 and d > 6.0: continue
 		var s := d + a * 26 - (20.0 if hostile else 0.0)
 		if e == look_e: keep = s
 		if s < bs:
@@ -3497,13 +3772,13 @@ func verbs() -> Array[Dictionary]:
 	var spot: Variant = null
 	if st == 0:
 		for s in spots:
-			if not s.done and dist(s, p) < 15:
+			if not s.done and dist(s, p) < 9.5:
 				spot = s
 				break
 	var mark: Variant = null
 	if st == 3:
 		for s in marks:
-			if not s.done and dist(s, p) < 34:
+			if not s.done and dist(s, p) < 22:
 				mark = s
 				break
 	var h: Variant = F.get("home")
@@ -3531,8 +3806,17 @@ func verbs() -> Array[Dictionary]:
 				_press(out, "Let your sibling eat first", _share_food.bind(best, hungry_sib), "carry")
 		if st == 3 and F.get("chicks", 0) and best.meat > 10: _press(out, "Carry meat to your young", take_meat.bind(best), "carry")
 		return out
-	if near_water(p.x, p.y, 1) and (best == null or (kin(best) and play_fight == null)):
+	if at_water_edge(p.x, p.y) and (best == null or (kin(best) and play_fight == null)):
 		_press(out, "Stop drinking" if p.drinking else "Drink", _drink_toggle)
+		return out
+	# At dusk/night inside the nest, "Sleep until morning" takes priority over family prompts so a sibling never hijacks Sleep
+	if can_sleep_now():
+		_press(out, "Sleep until morning", go_sleep)
+		if best != null and kin(best):
+			if best.tag == "sibling": _press(out, "Nuzzle your sibling", nuzzle.bind(best), "carry")
+			elif best.tag == "mother": _press(out, "Nuzzle your mother", _nuzzle_mother.bind(best), "carry")
+			elif best.tag == "mate": _press(out, "Nuzzle your mate", _nuzzle_mate.bind(best), "carry")
+			elif best.tag == "chick": _press(out, "Nuzzle your young", _nuzzle_chick.bind(best), "carry")
 		return out
 	if spot != null:
 		_press(out, "Sniff this", _sniff_spot.bind(spot))
@@ -3547,9 +3831,9 @@ func verbs() -> Array[Dictionary]:
 			else: _press(out, "Nuzzle your mother", _nuzzle_mother.bind(e))
 		elif e.tag == "sibling":
 			if play_fight == null and e.state != "fight":
-				if st == 0 and p.crouch:
+				if st == 0 and p.crouch and not night:
 					_press(out, "Play-pounce!", _play_pounce.bind(e))
-				elif time > e.tired_t: _press(out, "Play fight", start_play.bind(e))
+				elif time > e.tired_t and not night and frac() < 0.73: _press(out, "Play fight", start_play.bind(e))
 				else: _press(out, "Nuzzle your sibling", nuzzle.bind(e))
 				if st == 0:
 					_press(out, "Stay near the nest" if e.escort_t > time else "Explore together", _toggle_escort.bind(e), "carry")
@@ -3583,10 +3867,9 @@ func verbs() -> Array[Dictionary]:
 	if at_home and mate != null and not F.get("clutch", 0) and not F.get("chicks", 0) and dist(mate, p) < 90 and time > F.get("hatch_t", 0.0):
 		_press(out, "Nest with her", lay_eggs)
 		return out
-	if near_water(p.x, p.y, 1):
+	if at_water_edge(p.x, p.y):
 		_press(out, "Stop drinking" if p.drinking else "Drink", _drink_toggle)
 		return out
-	if night and ((st == 0 and nest_tag()) or at_home) and not in_fight(): _press(out, "Sleep until morning", go_sleep)
 	return out
 func _feed_young(young: Ent) -> void:
 	var m := p.meat
@@ -3683,20 +3966,21 @@ func _play_mother_done(e: Ent) -> void:
 	e.tired_t = time + 25
 	goal_add("play")
 func _nuzzle_mother(e: Ent) -> void:
-	e.head_t = time + 3
+	_start_nuzzle(e, 2.3)
 	say("mother", e, 0.8)
 	if time > e.nuz_t:
 		e.nuz_t = time + 40
 		p.hp = minf(100, p.hp + 8)
 func _nuzzle_chick(e: Ent) -> void:
-	e.head_t = time + 2
+	_start_nuzzle(e, 1.9)
 	say("chirp", e, 0.9)
 func _nuzzle_mate(e: Ent) -> void:
-	e.head_t = time + 3
+	_start_nuzzle(e, 2.3)
 	say("croon", e, 0.8)
 	ui.play("croon", 0, 0.5)
 func _nuzzle_female(e: Ent) -> void:
 	if e.interest > 40:
+		_start_nuzzle(e, 2.2)
 		woo(e, 20)
 		return
 	say("growl", e, 0.8)
@@ -3919,6 +4203,7 @@ func sniff() -> void:
 func director(dt: float) -> void:
 	var st: int = F.stage
 	if carry != null or play_fight != null: return
+	if p.asleep and ((st == 0 and nest_tag()) or (F.get("home") != null and Vector2(F.home.x - p.x, F.home.y - p.y).length() < 48.0)): return
 	tense_t -= dt
 	if tense_t <= 0:   # four times a second is plenty
 		tense_t = 0.25

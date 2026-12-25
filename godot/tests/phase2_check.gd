@@ -107,6 +107,7 @@ func _run() -> void:
 	var c := sim.carcass(p.x + cos(p.yaw) * 5.0, p.y + sin(p.yaw) * 5.0, 40.0, "thesc")
 	s0.x = p.x - sin(p.yaw) * 18.0; s0.y = p.y + cos(p.yaw) * 18.0
 	s0.food = 45.0; s0.job = "idle"; s0.escort_t = 0.0
+	sibs[1].food = 95.0; sibs[1].x = p.x - cos(p.yaw) * 20.0; sibs[1].y = p.y - sin(p.yaw) * 20.0
 	sim.look_e = null
 	var bond_before_share := float(sim.F.get("family_bond", 0.0))
 	var v3 := sim.verbs()
@@ -116,7 +117,8 @@ func _run() -> void:
 			has_share = true
 			v.act.call()
 			break
-	ok("Carcass with hungry sibling offers 'Let your sibling eat first'", has_share and s0.job == "eat" and s0.share_thanks and float(sim.F.get("family_bond", 0.0)) > bond_before_share)
+	ok("Carcass with hungry sibling offers 'Let your sibling eat first'", has_share and s0.job == "eat" and s0.share_thanks and float(sim.F.get("family_bond", 0.0)) > bond_before_share,
+		"share=%s job=%s verbs=%s" % [str(has_share), s0.job, str(v3.map(func(v): return v.label))])
 
 	# 6. Gentle sibling checks on hurt player automatically
 	var s1: Ent = sibs[1]

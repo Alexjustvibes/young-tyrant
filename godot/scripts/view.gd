@@ -990,8 +990,9 @@ func view_for(e: Ent) -> Node3D:
 			var S: Dictionary = Species.ALL[e.of.sp]
 			var col: String = e.of.col if e.of.col != "" else S.col
 			e.view = _build(S, { col = col, pat = S.pat, milky = e.of.get("milky", false), scale = e.of.get("scale", 1.0) })
-			if e.view.get_meta("rig") is RexRig: e.view.set_meta("limp", true)
-			else: Models.pose_rig(e.view.get_meta("rig"), 0, 0, 0, _p9(0, 0, 0, -.1, 0, -.2, .4, 0, 0))
+			var rig_meta: Variant = e.view.get_meta("rig") if e.view.has_meta("rig") else null
+			if rig_meta is RexRig: e.view.set_meta("limp", true)
+			elif rig_meta != null: Models.pose_rig(rig_meta, 0, 0, 0, _p9(0, 0, 0, -.1, 0, -.2, .4, 0, 0))
 			var L: float = S.sz * M
 			var u := Models.u_of(e.view)
 			if u.has("body") and not u.fish:
@@ -1011,7 +1012,7 @@ func view_for(e: Ent) -> Node3D:
 			pr.visible = false
 			(u.jaw as Node3D).add_child(pr)
 			(e.view.get_meta("rig") as Models.Rig).prey = pr
-	e.rig = e.view.get_meta("rig", null)
+	e.rig = e.view.get_meta("rig") if e.view.has_meta("rig") else null
 	world.add_child(e.view)
 	if e.view.has_meta("limp"): (e.rig as RexRig).lie()
 	return e.view
@@ -1077,6 +1078,11 @@ func auto_pose(e: Ent, r: Models.Rig, t: float, dt: float) -> PackedFloat32Array
 	elif e.mood > 1:
 		if S.diet == "plants": g = _p9(0, 0, 0, -.2 + sin(t * 5 + id) * .18, sin(t * 3.1 + id) * .35, 0, 0, sin(t * 4 + id) * .5 if e.sp == "ankylo" or e.sp == "edmonto" else 0.0, maxf(0, sin(t * 3.4 + id)) * .5)
 		else: g = _p9(-.1, 0, 0, sin(t * 1.7 + id) * .1, 0, 0, .5 + sin(t * 3 + id) * .3, 0, 0)
+	elif e.cuddle > tm and not e.moving:
+		var nuz_el := maxf(0.0, tm - (e.nuzzle_start if e.nuzzle_start > -50.0 else (e.cuddle - 2.2)))
+		var to_me := clampf(Sim.wrap_angle(e.dir - atan2(sim.p.y - e.y, sim.p.x - e.x)), -1.0, 1.0)
+		g = _p9(-.06, -.05, sin(nuz_el * 4.6) * .12, -.22, clampf(to_me + sin(nuz_el * 4.6) * .28, -1.1, 1.1), .12, 0, sin(nuz_el * 7.0) * .22, 0)
+		rate = 9.0
 	elif e.head_t > tm or e.mood > 0:
 		var to_me := clampf(Sim.wrap_angle(e.dir - atan2(sim.p.y - e.y, sim.p.x - e.x)), -1, 1)
 		g = _p9(0, .05, 0, .28, to_me if e.head_t > tm else to_me * .6, 0, 0, 0, 0)
@@ -1142,7 +1148,9 @@ func draw_ent(e: Ent, t: float, dt: float) -> void:
 		e.depth = lerpf(e.depth, .15 if e.mv != null and e.mv.ph > 0 else (-.22 if e.state == "fight" else -.55), minf(1, dt * 5))
 		vy = maxf(y, e.depth)
 	if r.fish:
-		vy = maxf(y + .12, -(.07 if e.sp == "gar" else .06) - (.1 if e.running else 0.0) + sin(t * .7 + e.id * 1.7) * .03)
+		var sub := -(.10 if e.sp == "gar" else .08) - (.09 if e.running else 0.0) + sin(t * .7 + e.id * 1.7) * .025
+		# Keep swimming fish strictly beneath the water surface so they never float above sloping banks
+		vy = minf(-0.05, maxf(y + .06, sub))
 		if e.jump != null: pitch = .75 * cos(PI * minf(1, e.jump.t / .8))
 	# far animals change their pose less often; they are small on screen
 	var every := 1 if d < 280 else (2 if d < 560 else 4)
@@ -1361,16 +1369,28 @@ func render(t: float, dt: float) -> void:
 
 	var tumble_pitch := -tumble_arc * (0.08 if reduced else 0.22)
 	var tumble_roll := (tumble_arc * 0.42 * p.tumble_dir) if not reduced else 0.0
+	var nuz_fwd := 0.0
+	var nuz_pitch := 0.0
+	var nuz_yaw := 0.0
+	var nuz_roll := 0.0
+	if p.nuzzle_t > 0.0:
+		var nu := clampf(1.0 - p.nuzzle_t / maxf(0.1, p.nuzzle_dur), 0.0, 1.0)
+		var nenv := smoothstep(0.0, 0.24, nu) * smoothstep(1.0, 0.72, nu)
+		var k_red := 0.28 if reduced else 1.0
+		nuz_fwd = nenv * clampf(Lm * 0.14, 0.06, 0.45) * k_red
+		nuz_pitch = -nenv * 0.09 * k_red
+		nuz_yaw = sin(nu * PI * 3.0) * 0.12 * nenv * p.nuzzle_dir * k_red
+		nuz_roll = (0.14 * p.nuzzle_dir + sin(nu * PI * 3.0) * 0.10) * nenv * k_red
 	var waddle_roll := (cos(p.bob * 0.5) * (0.018 if p.sprint else 0.011)) if (sim.stage() == 0 and p.moving and p.tumble_t <= 0.0 and not reduced) else 0.0
-	var yaw_eff := p.yaw + atk_yaw + sh_yaw
-	var pt := clampf(p.pitch + chew + atk_pitch + sh_pitch + tumble_pitch, -1.45, 1.45)
+	var yaw_eff := p.yaw + atk_yaw + sh_yaw + nuz_yaw
+	var pt := clampf(p.pitch + chew + atk_pitch + sh_pitch + tumble_pitch + nuz_pitch, -1.45, 1.45)
 	var cpt := cos(pt)
 	var look_dir := Vector3(cos(yaw_eff) * cpt, sin(pt), sin(yaw_eff) * cpt)
-	if absf(atk_fwd) > 0.0001:
-		cp += Vector3(cos(p.yaw), 0.0, sin(p.yaw)) * atk_fwd
+	if absf(atk_fwd + nuz_fwd) > 0.0001:
+		cp += Vector3(cos(p.yaw), 0.0, sin(p.yaw)) * (atk_fwd + nuz_fwd)
 	cam.look_at_from_position(cp, cp + look_dir, Vector3.UP)
 	var sway := sin(t * 5) * .012 if p.winded and not reduced else 0.0
-	var tot_roll := (sim.roll + sway + sh_roll + atk_roll + tumble_roll + waddle_roll) if not reduced else (atk_roll)
+	var tot_roll := (sim.roll + sway + sh_roll + atk_roll + tumble_roll + waddle_roll + nuz_roll) if not reduced else (atk_roll + nuz_roll)
 	if absf(tot_roll) > 0.0001: cam.rotate_object_local(Vector3(0, 0, 1), tot_roll)
 	var want := 75.0 + (4.0 if p.sprint and not reduced else 0.0) - (sim.punch * 6.0 if not reduced else 0.0) + atk_fov
 	fov += (want - fov) * minf(1, dt * 14)

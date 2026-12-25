@@ -76,6 +76,7 @@ var _v := 0.0
 var _look := 0.0
 var _gape := 0.0
 var _neck: Array[int] = []
+var _tail: Array[int] = []
 var _chest := -1
 const REACH := [.18, .30, .30, .22]    # how much of a turn of the head each takes: chest, lower neck, upper neck, skull
 const WRING := [.0, .34, .36, .30]     # and of a tilt
@@ -187,6 +188,10 @@ static func build(L: float, o: Dictionary) -> Node3D:
 	coat.visibility_range_end = maxf(25.0, FEATHERS_SEEN * float(o.get("scale", 1.0)))
 	coat.visibility_range_end_margin = 3.0
 	for b: String in ["neck1", "neck2", "head"]: r._neck.append(r.skel.find_bone(b))
+	for bi in r.skel.get_bone_count():
+		var bn := r.skel.get_bone_name(bi).to_lower()
+		if bn.begins_with("tail") and r._tail.size() < 4:
+			r._tail.append(bi)
 	r._fit_eyes(F, o.get("milky", false) and name == "tyrant")
 	r._chest = r.skel.find_bone("chest")
 	r._jaw = r.skel.find_bone("jaw")
@@ -361,12 +366,28 @@ func drive(e: Ent, now: float, me: Vector2, dt: float) -> void:
 		return
 	_busy -= dt
 	var look := 0.0
+	var pitch_up := 0.0
 	var gape := 0.0
 	var tilt := 0.0
+	var nuz_env := 0.0
+	var nuz_el := 0.0
+	var nuz_side := 0.0
+	var nuz_tilt := 0.0
 	var to_me := clampf(Sim.wrap_angle(e.dir - atan2(me.y - e.y, me.x - e.x)), -1.1, 1.1)
 	var first := clip == ""
 	var speak := e.voice_t > now - 1.2
 	if speak: gape = .22 * clampf((e.voice_t + 1.2 - now) * 2, 0, 1)
+	if e.cuddle > now and not e.moving and e.mv == null:
+		var dur := maxf(0.8, e.cuddle - e.nuzzle_start) if e.nuzzle_start > -50.0 else 2.2
+		nuz_el = clampf(now - (e.nuzzle_start if e.nuzzle_start > -50.0 else (e.cuddle - 2.2)), 0.0, dur)
+		nuz_env = smoothstep(0.0, 0.32, nuz_el) * smoothstep(dur, maxf(0.35, dur - 0.55), nuz_el)
+		# Larger animal bows head down gently toward player; same-size sibling leans cheek in and rubs softly
+		pitch_up = (-0.52 if e.scale > 0.45 else -0.18) * nuz_env
+		nuz_side = sin(nuz_el * 4.6) * 0.30 * nuz_env
+		nuz_tilt = sin(nuz_el * 4.6 + 0.55) * 0.44 * nuz_env
+		third(maxf(_third, 0.65 * nuz_env))
+	elif _blink < 0 and _third > 0.0:
+		third(0.0)
 
 	if e.mv != null:
 		var mv: Dictionary = e.mv
@@ -412,6 +433,8 @@ func drive(e: Ent, now: float, me: Vector2, dt: float) -> void:
 	if e.mv == null:
 		_mv = null
 		if e.nip == null and (e.head_t > now or e.mood > 0) and _busy <= 0: look = to_me * (1.0 if e.head_t > now else .6)
+	if nuz_env > 0.01:
+		look = clampf(to_me + nuz_side, -1.2, 1.2)
 	if e.nip == null: _nip = null
 	if e.hurt_t > now - .22 and e.mv == null:
 		tilt = .1
@@ -423,8 +446,12 @@ func drive(e: Ent, now: float, me: Vector2, dt: float) -> void:
 	_look = lerpf(_look, look, 1.0 - exp(-dt * lerpf(5.0, 2.5, clampf(e.scale, 0, 1))))   # smoothly, the small ones quicker
 	_gape = lerpf(_gape, gape, minf(1, dt * 10))
 	roll = lerpf(roll, tilt, minf(1, dt * 14))
-	if absf(_look) > .01:
-		aim(0.0, _look)
+	if absf(_look) > .01 or absf(pitch_up) > .01 or absf(nuz_tilt) > .01:
+		aim(pitch_up, _look, nuz_tilt)
+	if nuz_env > 0.01 and not _tail.is_empty():
+		var wag := sin(nuz_el * 7.2) * 0.24 * nuz_env
+		for ti in _tail.size():
+			_turn(_tail[ti], Vector3.UP, wag * (1.0 - ti * 0.16))
 	if _gape > .01: _turn(_jaw, Vector3.FORWARD, _gape)
 
 ## Walk, run or stalk, with the legs keeping pace with the ground. Small ones step quicker, as real ones do.

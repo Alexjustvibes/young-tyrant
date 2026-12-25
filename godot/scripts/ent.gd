@@ -125,12 +125,15 @@ var fed_t := 0.0
 var tired_t := 0.0
 var nuz_t := 0.0
 var cuddle := 0.0
+var nuzzle_start := -99.0
 var dig_t := 0.0
 var nature := ""           # sibling personality: "bold", "gentle", "little"
 var bond := 0.0
 var escort_t := 0.0
 var stalk_play_t := 0.0
 var share_thanks := false
+var follow_go := false
+var follow_pause := 0.0
 
 # carcasses
 var born := 0.0

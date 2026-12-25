@@ -17,6 +17,12 @@ const BORDER := Color(0.86, 0.78, 0.58, 0.30)
 const BORDER_HI := Color(1.0, 0.85, 0.56, 0.94)
 const RGB := { food = Color8(255, 205, 50), water = Color8(80, 160, 255), mate = Color8(255, 130, 190) }
 const SEVERE_CONDS := ["bleeding", "infection", "starving", "dehydrated"]
+const LOW_HP := 30.0
+const LOW_FOOD := 22.0
+const LOW_WATER := 22.0
+const NEED_RED := Color("#d82822")
+const NEED_RED_HI := Color("#ff473e")
+const NEED_RED_RIM := Color("#f23c34")
 
 var game: Node   # main.gd
 var sim: Sim
@@ -136,8 +142,10 @@ var _sb_bar_fill: StyleBoxFlat
 var _sb_bar_trail: StyleBoxFlat
 var dynamic_hud := true
 var _hud_peek_t := 0.0
-var _hud_alpha := 1.0
-var _map_alpha := 1.0
+var _clock_peek_t := 0.0
+var _hud_alpha := 0.0
+var _map_alpha := 0.0
+var _need_a := { hp = 0.0, food = 0.0, water = 0.0 }
 
 func _is_reduced() -> bool:
 	return bool(game.get("reduced")) if game != null else false
@@ -297,16 +305,16 @@ func _build_play_hud() -> void:
 	center.draw.connect(_draw_center)
 	root.add_child(center)
 
-	# 2. Top-left Vitals Card
+	# 2. Top-left Low-Need Icon Meters (red icon-only gauges, shown only when very low)
 	stats = Control.new()
-	_anchor(stats, 0.0, 0.0, 0.0, 0.0, 18.0, 16.0, 300.0, 152.0)
+	_anchor(stats, 0.0, 0.0, 0.0, 0.0, 18.0, 14.0, 210.0, 66.0)
 	stats.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	stats.draw.connect(_draw_stats)
 	root.add_child(stats)
 
-	# Conditions pills directly below Vitals Card
+	# Conditions pills directly below Low-Need icons
 	conds = VBoxContainer.new()
-	_anchor(conds, 0.0, 0.0, 0.0, 0.0, 18.0, 160.0, 300.0, 420.0)
+	_anchor(conds, 0.0, 0.0, 0.0, 0.0, 18.0, 68.0, 300.0, 340.0)
 	conds.add_theme_constant_override("separation", 5)
 	conds.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.add_child(conds)
@@ -373,23 +381,24 @@ func _build_play_hud() -> void:
 	goal_banner.visible = false
 	root.add_child(goal_banner)
 
-	# 5. Top-right Minimap, Clock pill, and Status notes
+	# 5. Top-right Clock pill & Status notes (minimap kept off UI — map opens only via the map button)
 	minimap = Control.new()
 	_anchor(minimap, 1.0, 0.0, 1.0, 0.0, -196.0, 16.0, -18.0, 194.0)
 	minimap.clip_contents = true
+	minimap.visible = false
 	minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	minimap.draw.connect(func() -> void: _draw_map(minimap, false))
 	root.add_child(minimap)
 
 	clock = _label("", 14, INK)
-	_anchor(clock, 1.0, 0.0, 1.0, 0.0, -196.0, 200.0, -18.0, 228.0)
+	_anchor(clock, 1.0, 0.0, 1.0, 0.0, -196.0, 16.0, -18.0, 44.0)
 	clock.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	clock.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	clock.add_theme_stylebox_override("normal", _make_sb(PANEL, 8, BORDER, 1, 8, 3))
 	root.add_child(clock)
 
 	notes = _label("", 14, INK)
-	_anchor(notes, 1.0, 0.0, 1.0, 0.0, -318.0, 234.0, -18.0, 234.0)
+	_anchor(notes, 1.0, 0.0, 1.0, 0.0, -318.0, 50.0, -18.0, 50.0)
 	notes.custom_minimum_size = Vector2(300.0, 0.0)
 	notes.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	notes.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -831,6 +840,10 @@ func set_hud_mode(dyn: bool) -> void:
 
 func peek_hud(secs: float = 4.5) -> void:
 	_hud_peek_t = maxf(_hud_peek_t, secs)
+	_clock_peek_t = maxf(_clock_peek_t, secs)
+
+func peek_clock(secs: float = 4.5) -> void:
+	_clock_peek_t = maxf(_clock_peek_t, secs)
 
 func set_save_info(info: Dictionary) -> void:
 	var has := not info.is_empty()
@@ -1187,7 +1200,8 @@ func set_big_map(on: bool) -> void:
 	big_map = on
 	map_c = null
 	big.visible = on
-	for c: Control in [stats, conds, minimap, clock, notes, prompt, toast_box]: c.visible = not on and _play_on
+	for c: Control in [stats, conds, clock, notes, prompt, toast_box]: c.visible = not on and _play_on
+	minimap.visible = false
 	if goal_banner: goal_banner.visible = not on and _play_on and _goal_t > 0.0
 	if on: fill_map()
 
@@ -1229,53 +1243,96 @@ func fill_map() -> void:
 	big_map_c.size = Vector2(size, size)
 	if _legend_c: _legend_c.queue_redraw()
 
-# ---------------- custom vector icons & stats ----------------
-func _draw_vital_icon(kind: String, at: Vector2, col: Color) -> void:
-	var outline := Color(0.02, 0.03, 0.02, 0.85)
+# ---------------- custom vector icons & red-only low-need gauges ----------------
+static func _need_poly(kind: String, at: Vector2, rad: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
 	match kind:
 		"hp":
-			# Stylized organic heart
-			stats.draw_circle(at + Vector2(-2.9, -2.0), 3.9, outline)
-			stats.draw_circle(at + Vector2(2.9, -2.0), 3.9, outline)
-			var h_out := PackedVector2Array([at + Vector2(-6.6, -0.6), at + Vector2(0.0, 6.8), at + Vector2(6.6, -0.6)])
-			stats.draw_colored_polygon(h_out, outline)
-			stats.draw_circle(at + Vector2(-2.7, -2.0), 3.0, col)
-			stats.draw_circle(at + Vector2(2.7, -2.0), 3.0, col)
-			var h_in := PackedVector2Array([at + Vector2(-5.5, -0.8), at + Vector2(0.0, 5.4), at + Vector2(5.5, -0.8)])
-			stats.draw_colored_polygon(h_in, col)
+			# Smooth heart silhouette (24 samples, star-shaped around at + (0, 1))
+			for i in 24:
+				var a := float(i) / 24.0 * TAU
+				var sx := 16.0 * pow(sin(a), 3.0)
+				var sy := -(13.0 * cos(a) - 5.0 * cos(2.0 * a) - 2.0 * cos(3.0 * a) - cos(4.0 * a))
+				pts.append(at + Vector2(sx, sy) * (rad / 16.5))
 		"food":
-			# Stylized carnivore fang / meat tooth
-			var fang := PackedVector2Array([
-				at + Vector2(-4.5, -5.5), at + Vector2(3.8, -5.2),
-				at + Vector2(4.4, -0.5), at + Vector2(0.8, 5.8),
-				at + Vector2(-2.4, 2.0), at + Vector2(-4.2, -2.0)
-			])
-			stats.draw_colored_polygon(fang, col)
-			fang.append(fang[0])
-			stats.draw_polyline(fang, outline, 1.4)
-			stats.draw_line(at + Vector2(0.5, -3.5), at + Vector2(1.4, 1.5), Color(1, 0.96, 0.86, 0.55), 1.1)
+			# Iconic carnivore fang / meat haunch silhouette (clean, star-shaped around center)
+			var raw := [
+				Vector2(-0.56, -0.88), Vector2(0.46, -0.86), Vector2(0.76, -0.44),
+				Vector2(0.68, 0.08), Vector2(0.40, 0.56), Vector2(0.06, 0.96),
+				Vector2(-0.26, 0.58), Vector2(-0.52, 0.14), Vector2(-0.72, -0.38),
+			]
+			for v: Vector2 in raw: pts.append(at + v * rad)
 		"water":
-			# Crisp water droplet
-			var drop := PackedVector2Array([
-				at + Vector2(0.0, -6.5), at + Vector2(4.4, 0.5),
-				at + Vector2(3.6, 4.4), at + Vector2(0.0, 6.0),
-				at + Vector2(-3.6, 4.4), at + Vector2(-4.4, 0.5)
+			# Smooth teardrop droplet silhouette
+			pts = PackedVector2Array([
+				at + Vector2(0.0, -rad * 1.02),
+				at + Vector2(rad * 0.34, -rad * 0.44),
+				at + Vector2(rad * 0.68, rad * 0.04),
+				at + Vector2(rad * 0.74, rad * 0.44),
+				at + Vector2(rad * 0.54, rad * 0.78),
+				at + Vector2(rad * 0.22, rad * 0.96),
+				at + Vector2(-rad * 0.22, rad * 0.96),
+				at + Vector2(-rad * 0.54, rad * 0.78),
+				at + Vector2(-rad * 0.74, rad * 0.44),
+				at + Vector2(-rad * 0.68, rad * 0.04),
+				at + Vector2(-rad * 0.34, -rad * 0.44),
 			])
-			stats.draw_colored_polygon(drop, col)
-			drop.append(drop[0])
-			stats.draw_polyline(drop, outline, 1.4)
-			stats.draw_circle(at + Vector2(-1.4, 1.8), 1.1, Color(0.92, 0.98, 1.0, 0.72))
-		"grow":
-			# Sprouting leaf / growing claw-fern
-			var leaf := PackedVector2Array([
-				at + Vector2(-5.2, 4.5), at + Vector2(-3.2, -2.2),
-				at + Vector2(5.4, -5.6), at + Vector2(3.6, 2.2),
-				at + Vector2(-1.8, 5.0)
-			])
-			stats.draw_colored_polygon(leaf, col)
-			leaf.append(leaf[0])
-			stats.draw_polyline(leaf, outline, 1.3)
-			stats.draw_line(at + Vector2(-4.5, 4.2), at + Vector2(3.6, -3.8), Color(0.14, 0.24, 0.12, 0.75), 1.2)
+	return pts
+
+static func _clip_tri_below(a: Vector2, b: Vector2, c: Vector2, cut_y: float) -> PackedVector2Array:
+	var src: Array[Vector2] = [a, b, c]
+	var out := PackedVector2Array()
+	for i in 3:
+		var p0 := src[i]
+		var p1 := src[(i + 1) % 3]
+		var in0 := p0.y >= cut_y
+		var in1 := p1.y >= cut_y
+		if in0 and in1:
+			out.append(p1)
+		elif in0 and not in1:
+			var t := (cut_y - p0.y) / (p1.y - p0.y)
+			out.append(p0.lerp(p1, t))
+		elif not in0 and in1:
+			var t := (cut_y - p0.y) / (p1.y - p0.y)
+			out.append(p0.lerp(p1, t))
+			out.append(p1)
+	return out
+
+func _draw_need_icon_meter(kind: String, at: Vector2, val: float, alpha: float, pulse: float) -> void:
+	if alpha <= 0.01: return
+	var rad := 17.5
+	var poly := _need_poly(kind, at, rad)
+	if poly.size() < 3: return
+	var min_y := 1e9
+	var max_y := -1e9
+	for pt in poly:
+		min_y = minf(min_y, pt.y)
+		max_y = maxf(max_y, pt.y)
+	var fill := clampf(val / 100.0, 0.0, 1.0)
+	var cut_y := lerpf(max_y, min_y, fill)
+	var crit := val < 12.0
+	var outline_pts := poly.duplicate()
+	outline_pts.append(poly[0])
+	# Soft dark drop-shadow behind icon
+	var shadow_pts := PackedVector2Array()
+	for pt in poly: shadow_pts.append(pt + Vector2(0.0, 2.0))
+	stats.draw_colored_polygon(shadow_pts, Color(0.02, 0.01, 0.01, 0.50 * alpha))
+	# Dark empty icon interior (subtle crimson-black tint)
+	stats.draw_colored_polygon(poly, Color(0.11, 0.025, 0.025, 0.76 * alpha))
+	# Red-only bottom-to-top fill meter clipped cleanly inside the icon silhouette
+	if fill > 0.005:
+		var fill_col := NEED_RED.lerp(NEED_RED_HI, (0.55 if crit else 0.25) * pulse)
+		fill_col.a = 0.96 * alpha
+		var fan_c := at + Vector2(0.0, 1.0 if kind == "hp" else 0.0)
+		for i in poly.size():
+			var tri := _clip_tri_below(fan_c, poly[i], poly[(i + 1) % poly.size()], cut_y)
+			if tri.size() >= 3:
+				stats.draw_colored_polygon(tri, fill_col)
+	# Crisp dark outer stroke + red icon rim (pulses stronger red when critical)
+	stats.draw_polyline(outline_pts, Color(0.04, 0.01, 0.01, 0.90 * alpha), 3.4, true)
+	var rim_col := NEED_RED_RIM.lerp(NEED_RED_HI, (0.75 if crit else 0.25) * pulse)
+	rim_col.a = (0.95 if crit else 0.85) * alpha
+	stats.draw_polyline(outline_pts, rim_col, 1.7, true)
 
 func _sync_vitals(dt: float, snap: bool) -> void:
 	if not sim or sim.p == null or sim.F.is_empty(): return
@@ -1309,68 +1366,19 @@ func _sync_vitals(dt: float, snap: bool) -> void:
 func _draw_stats() -> void:
 	if not sim or sim.p == null or sim.F.is_empty(): return
 	if not _vitals_ready: _sync_vitals(0.0, true)
-	var st := sim.stage()
-	var stg: Dictionary = Rules.STAGE[st]
-	var font := ThemeDB.fallback_font
 	var reduced := _is_reduced()
-	var pulse := 0.55 if reduced else (0.5 + 0.5 * sin(_ui_t * 4.2))
-
-	# Rounded dark forest-slate translucent card with crisp warm border
-	stats.draw_style_box(_sb_stats_card, Rect2(Vector2.ZERO, stats.size))
-	# Subtle top sheen highlight
-	stats.draw_line(Vector2(12.0, 1.5), Vector2(stats.size.x - 12.0, 1.5), Color(INK, 0.14), 1.0)
-
-	var rows := [
-		["hp", "Health", _disp_hp, TERRA, 30.0, _trail_hp],
-		["food", "Food", _disp_food, FOOD_COL, 22.0, -1.0],
-		["water", "Water", _disp_water, WATER_COL, 22.0, -1.0],
+	var pulse := 0.55 if reduced else (0.5 + 0.5 * sin(_ui_t * 4.5))
+	var items := [
+		["hp", _disp_hp, float(_need_a.hp)],
+		["food", _disp_food, float(_need_a.food)],
+		["water", _disp_water, float(_need_a.water)],
 	]
-	for i in rows.size():
-		var r: Array = rows[i]
-		var y := 13.0 + i * 27.0
-		var val: float = clampf(r[2], 0.0, 100.0)
-		var low: bool = val < float(r[4])
-		var bar_col: Color = r[3]
-		var icon_col := Color("#ff8e78") if low else bar_col
-		_draw_vital_icon(r[0], Vector2(20.0, y + 7.5), icon_col)
-		var txt_col := Color("#ff9a80") if low else INK
-		stats.draw_string_outline(font, Vector2(35.0, y + 12.5), r[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, 3, Color(0, 0, 0, 0.72))
-		stats.draw_string(font, Vector2(35.0, y + 12.5), r[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt_col)
-
-		var bar_rect := Rect2(94.0, y + 2.5, 174.0, 10.0)
-		if low:
-			var glow_rect := bar_rect.grow(2.5)
-			var glow_col := Color(icon_col.r, icon_col.g, icon_col.b, 0.22 + 0.30 * pulse)
-			stats.draw_rect(glow_rect, glow_col, false, 1.8)
-		stats.draw_style_box(_sb_bar_bg, bar_rect)
-		# White damage flash trail behind health bar
-		var trail_v: float = r[5]
-		if trail_v > val + 0.3:
-			var tw := 172.0 * clampf(trail_v / 100.0, 0.0, 1.0)
-			if tw >= 4.0:
-				stats.draw_style_box(_sb_bar_trail, Rect2(95.0, y + 3.5, tw, 8.0))
-		var fw := 172.0 * clampf(val / 100.0, 0.0, 1.0)
-		if fw >= 3.0:
-			_sb_bar_fill.bg_color = bar_col.lightened(0.18 * pulse) if low else bar_col
-			stats.draw_style_box(_sb_bar_fill, Rect2(95.0, y + 3.5, fw, 8.0))
-			stats.draw_line(Vector2(98.0, y + 5.0), Vector2(95.0 + maxf(3.0, fw - 3.0), y + 5.0), Color(1, 1, 1, 0.22), 1.0)
-
-	# Divider above Stage Growth
-	stats.draw_line(Vector2(14.0, 97.0), Vector2(stats.size.x - 14.0, 97.0), Color(INK, 0.14), 1.0)
-
-	# Stage name & Growth bar
-	var gy := 107.0
-	_draw_vital_icon("grow", Vector2(20.0, gy + 7.5), SAGE)
-	var st_name: String = str(stg.name)
-	stats.draw_string_outline(font, Vector2(35.0, gy + 12.5), st_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, 3, Color(0, 0, 0, 0.78))
-	stats.draw_string(font, Vector2(35.0, gy + 12.5), st_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, AMBER)
-	var g_rect := Rect2(110.0, gy + 3.5, 158.0, 8.5)
-	stats.draw_style_box(_sb_bar_bg, g_rect)
-	var gw := 156.0 * clampf(_disp_grow / 100.0, 0.0, 1.0)
-	if gw >= 3.0:
-		_sb_bar_fill.bg_color = SAGE
-		stats.draw_style_box(_sb_bar_fill, Rect2(111.0, gy + 4.5, gw, 6.5))
-		stats.draw_line(Vector2(113.0, gy + 5.7), Vector2(111.0 + maxf(2.0, gw - 3.0), gy + 5.7), Color(1, 1, 1, 0.24), 1.0)
+	var slot_x := 22.0
+	for it: Array in items:
+		var a: float = it[2]
+		if a <= 0.01: continue
+		_draw_need_icon_meter(String(it[0]), Vector2(slot_x, 24.0), float(it[1]), a, pulse)
+		slot_x += 48.0
 
 # ---------------- center screen feedback ----------------
 func _draw_low_hp_vignette(vs: Vector2, hp: float, reduced: bool) -> void:
@@ -1560,46 +1568,45 @@ func step(dt: float) -> void:
 		lid_t.size = Vector2(vs.x, vs.y * 0.51)
 		lid_b.position = Vector2(0, vs.y - k * vs.y * 0.51)
 		lid_b.size = Vector2(vs.x, vs.y * 0.51)
-	if stats.visible and sim.p != null:
-		var low_any := sim.p.hp < 30.0 or sim.p.food < 22.0 or sim.p.water < 22.0
-		var moving := absf(_disp_hp - sim.p.hp) > 0.05 or absf(_disp_food - sim.p.food) > 0.05 or absf(_disp_water - sim.p.water) > 0.05 or _trail_hp > _disp_hp + 0.1
-		if moving or low_any:
-			stats.queue_redraw()
-	# Dynamic RDR2-style HUD: smoothly fade vitals & minimap out during calm, healthy play
 	if _hud_peek_t > 0.0:
 		_hud_peek_t = maxf(0.0, _hud_peek_t - dt)
-	if dynamic_hud and _play_on and not big_map and sim.mode == "play" and sim.p != null:
+	if _clock_peek_t > 0.0:
+		_clock_peek_t = maxf(0.0, _clock_peek_t - dt)
+	minimap.visible = false
+	if _play_on and not big_map and sim.mode == "play" and sim.p != null:
 		var p := sim.p
-		var threat_now := sim.in_fight() or sim.danger_level() > 0.22
-		var want_vitals := 1.0 if (
-			p.hp < 78.0 or p.food < 55.0 or p.water < 55.0 or p.winded
-			or not _last_conds.is_empty() or threat_now
-			or p.eating != null or p.drinking or p.asleep or sim.flash > 0.02
-			or _hud_peek_t > 0.0
-		) else 0.0
-		var want_map := 1.0 if (
-			sim.sniff_t > sim.time or threat_now or sim.raining()
-			or _hud_peek_t > 0.0
-		) else 0.0
-		var kv := 1.0 - exp(-dt * (5.0 if want_vitals > _hud_alpha else 1.2))
-		var km := 1.0 - exp(-dt * (5.0 if want_map > _map_alpha else 1.1))
-		_hud_alpha = lerpf(_hud_alpha, want_vitals, kv)
-		_map_alpha = lerpf(_map_alpha, want_map, km)
-		stats.modulate.a = _hud_alpha
-		minimap.modulate.a = _map_alpha
+		var show_all := (not dynamic_hud) or _hud_peek_t > 0.0
+		var want_hp := 1.0 if (p.hp < LOW_HP or show_all) else 0.0
+		var want_food := 1.0 if (p.food < LOW_FOOD or show_all) else 0.0
+		var want_water := 1.0 if (p.water < LOW_WATER or show_all) else 0.0
+		for pair: Array in [["hp", want_hp], ["food", want_food], ["water", want_water]]:
+			var key: String = pair[0]
+			var wv: float = pair[1]
+			var cur: float = float(_need_a[key])
+			var rate := 5.5 if wv > cur else 1.8
+			_need_a[key] = lerpf(cur, wv, 1.0 - exp(-dt * rate))
+			if float(_need_a[key]) < 0.005 and wv == 0.0: _need_a[key] = 0.0
+		_hud_alpha = maxf(float(_need_a.hp), maxf(float(_need_a.food), float(_need_a.water)))
+		stats.modulate.a = 1.0
+		if _hud_alpha > 0.01: stats.queue_redraw()
+		var want_clock := 1.0 if ((not dynamic_hud) or _clock_peek_t > 0.0 or _hud_peek_t > 0.0) else 0.0
+		var kc := 1.0 - exp(-dt * (5.0 if want_clock > _map_alpha else 1.4))
+		_map_alpha = lerpf(_map_alpha, want_clock, kc)
 		clock.modulate.a = _map_alpha
 	else:
-		_hud_alpha = 1.0
-		_map_alpha = 1.0
-		stats.modulate.a = 1.0
-		minimap.modulate.a = 1.0
-		clock.modulate.a = 1.0
+		_hud_alpha = 0.0
+		_map_alpha = 0.0
+		_need_a.hp = 0.0
+		_need_a.food = 0.0
+		_need_a.water = 0.0
+		clock.modulate.a = 0.0
 	center.queue_redraw()
 	if big_map: big_map_c.queue_redraw()
 
 func set_play_visible(on: bool) -> void:
 	_play_on = on
-	for c: Control in [stats, conds, minimap, clock, notes, center, prompt, toast_box]: c.visible = on
+	for c: Control in [stats, conds, clock, notes, center, prompt, toast_box]: c.visible = on
+	minimap.visible = false
 	if goal_banner: goal_banner.visible = on and not big_map and _goal_t > 0.0
 	if not on:
 		foe_box.visible = false
@@ -1636,7 +1643,6 @@ func refresh(prompts: Array, track: String, pad_on: bool, mouse_free: bool) -> v
 	var p := sim.p
 	var F := sim.F
 	stats.queue_redraw()
-	minimap.queue_redraw()
 	var clist := sim.conditions()
 	if clist != _last_conds:
 		_rebuild_conds(clist)

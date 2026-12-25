@@ -158,7 +158,6 @@ func _restore_dawn() -> void:
 		var exp_bytes := Story.apply_save(sim, snap)
 		if not exp_bytes.is_empty(): hud.restore_explored(exp_bytes)
 		view.show_wrecks()
-		hud.peek_hud(5.0)
 		hud.toast("Day %d · Dawn." % sim.day())
 		_capture())
 
@@ -175,7 +174,7 @@ func _save_dawn() -> void:
 func on_dawn(_day_num: int) -> void:
 	if sim.mode != "play": return
 	_save_dawn()
-	hud.peek_hud(4.5)
+	hud.peek_clock(4.5)
 
 func on_begin(text: String) -> void:
 	var v := text.strip_edges()
@@ -408,13 +407,11 @@ func _process(delta: float) -> void:
 			if opening.done:
 				opening = null
 				_save_dawn()
-				hud.peek_hud(4.0)
 		if thief:
 			thief.after()
 			if thief.done:
 				thief = null
 				_save_dawn()
-				hud.peek_hud(4.0)
 	sim.shake = maxf(0, sim.shake - dt * 2)
 	sim.roll *= maxf(0, 1 - dt * 8)
 	sim.punch = maxf(0, sim.punch - dt * 5)
@@ -476,17 +473,11 @@ func _attack(kind: String) -> void:
 func _dodge() -> void:
 	if _playing(): sim.dodge()
 func _sniff() -> void:
-	if _playing():
-		sim.sniff()
-		hud.peek_hud(5.0)
+	if _playing(): sim.sniff()
 func _call() -> void:
-	if _playing():
-		sim.call_out()
-		hud.peek_hud(3.5)
+	if _playing(): sim.call_out()
 func _call2() -> void:
-	if _playing():
-		sim.call2()
-		hud.peek_hud(3.5)
+	if _playing(): sim.call2()
 func _on_resize() -> void:
 	if hud.big_map: hud.fill_map()
 
