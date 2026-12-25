@@ -17,7 +17,11 @@ var view: View
 var hud: Hud
 var sfx: Sfx
 var opening: Opening = null            # while the opening scene plays
+var seen_opening := false              # then it can be skipped from its first second, also in later sessions
+var thief: Thief = null                # while the egg thief is at the nest
+var straight_there := false            # "thief" typed as the world seed: past the opening, to the choice
 var reduced := false
+var dynamic_hud := true
 var sound_off := false
 var master_vol := 100
 var amb_vol := 100
@@ -73,6 +77,7 @@ class Hooks extends SimUI:
 	func rumble(strong: float, weak: float, ms: int) -> void: g.rumble(strong, weak, ms)
 	func cue(e: Object, vol: float) -> void: g.hud.cue_dir(g.sim.rel_angle(e), clampf(vol, 0.25, 1.0))
 	func goal_progress(_id: String, label: String, n: int, need: int, done: bool) -> void: g.hud.show_goal_progress(label, n, need, done)
+	func dawn(day_num: int) -> void: g.on_dawn(day_num)
 	func key_name(action: String) -> String: return g.key_name(action)
 
 func _ready() -> void:
@@ -105,19 +110,23 @@ func _loading(fn: Callable) -> void:
 func _to_title() -> void:
 	sim.new_life(randi() % 1000000000)
 	sim.mode = "title"
+	sim.stand_clear()
 	sim.chron.clear()
 	sim.chap_q.clear()
 	hud.clear_toasts()
 	hud.show_menu(hud.title, true)
 	hud.set_play_visible(false)
 	hud.seed_in.placeholder_text = "World seed (this one is %d)" % sim.seed
+	hud.set_save_info(Story.peek_save())
 	hud.build_keys(true, pad_on)
-	hud.begin_btn.grab_focus()
+	(hud.continue_btn if hud.continue_btn.visible else hud.begin_btn).grab_focus()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func on_new_life() -> void:
 	if opening: opening.close()
 	opening = null
+	if thief: thief.close()
+	thief = null
 	fight_t = -9
 	hit_seen = 0.0
 	atk_seen = 0.0
@@ -137,12 +146,41 @@ func _hide_overlays() -> void:
 	hud.set_play_visible(true)
 
 func begin(seed_value: int) -> void:
+	Story.clear_save(false)
 	_loading(func() -> void:
 		sim.new_life(seed_value)
 		_capture())
 
+func _restore_dawn() -> void:
+	var snap := Story._read_save()
+	if snap.is_empty(): return
+	_loading(func() -> void:
+		var exp_bytes := Story.apply_save(sim, snap)
+		if not exp_bytes.is_empty(): hud.restore_explored(exp_bytes)
+		view.show_wrecks()
+		hud.peek_hud(5.0)
+		hud.toast("Day %d · Dawn." % sim.day())
+		_capture())
+
+func continue_life() -> void:
+	_restore_dawn()
+
+func wake_at_dawn() -> void:
+	_restore_dawn()
+
+func _save_dawn() -> void:
+	if sim == null or sim.mode != "play" or opening != null or thief != null: return
+	Story.save_dawn(sim, hud.explored)
+
+func on_dawn(_day_num: int) -> void:
+	if sim.mode != "play": return
+	_save_dawn()
+	hud.peek_hud(4.5)
+
 func on_begin(text: String) -> void:
 	var v := text.strip_edges()
+	straight_there = v.to_lower() == "thief"
+	if straight_there: v = ""
 	if v == "": begin(sim.seed)
 	elif v.is_valid_int(): begin(int(v))
 	else:   # any words make a world: FNV-1a, the same as the browser version
@@ -171,6 +209,8 @@ func _load_opts() -> void:
 		master_vol = clampi(int(cf.get_value("sound", "master", 100)), 0, 100)
 		amb_vol = clampi(int(cf.get_value("sound", "ambience", 100)), 0, 100)
 		reduced = bool(cf.get_value("access", "reduced", false))
+		dynamic_hud = bool(cf.get_value("hud", "dynamic", true))
+		seen_opening = bool(cf.get_value("story", "seen_opening", false))
 		quality = clampi(int(cf.get_value("video", "quality", 1)), 0, QUALITY_NAMES.size() - 1)
 
 func _apply_opts() -> void:
@@ -184,6 +224,7 @@ func _apply_opts() -> void:
 	if hud:
 		hud.set_options(sound_off, LOOK[look_speed][0], invert)
 		hud.set_extra_options(master_vol, amb_vol, reduced, QUALITY_NAMES[quality])
+		hud.set_hud_mode(dynamic_hud)
 
 func _save_opts() -> void:
 	var cf := ConfigFile.new()
@@ -193,10 +234,16 @@ func _save_opts() -> void:
 	cf.set_value("sound", "master", master_vol)
 	cf.set_value("sound", "ambience", amb_vol)
 	cf.set_value("access", "reduced", reduced)
+	cf.set_value("hud", "dynamic", dynamic_hud)
 	cf.set_value("video", "quality", quality)
+	cf.set_value("story", "seen_opening", seen_opening)
 	cf.save("user://options.cfg")
 	_apply_opts()
 
+func saw_opening() -> void:
+	if seen_opening: return
+	seen_opening = true
+	_save_opts()
 func toggle_sound() -> void:
 	sound_off = not sound_off
 	_save_opts()
@@ -211,6 +258,9 @@ func cycle_amb_vol() -> void:
 	_save_opts()
 func toggle_reduced() -> void:
 	reduced = not reduced
+	_save_opts()
+func toggle_dynamic_hud() -> void:
+	dynamic_hud = not dynamic_hud
 	_save_opts()
 func cycle_quality() -> void:
 	quality = (quality + 1) % QUALITY_NAMES.size()
@@ -300,7 +350,14 @@ func _process(delta: float) -> void:
 	var real := delta
 	var dt := minf(.05, real)
 	now += real
-	_poll_pad(minf(.12, real))
+	_poll_pad(minf(.12, real / maxf(.01, Engine.time_scale)))
+	if straight_there and opening and sim.mode == "hatch":
+		skip_opening()
+		sim.F.out_t = sim.time - Thief.WAITS + 3
+		straight_there = false
+	if sim.mode == "play" and opening == null and thief == null and Thief.due(self):
+		thief = Thief.new()
+		thief.begin(self)
 	if sim.mode == "play" and sim.chap_q.size(): show_chapter(sim.chap_q.pop_front())
 	if sim.mode == "chapter" and now >= sim.chap_end:
 		hud.chap.visible = false
@@ -340,14 +397,24 @@ func _process(delta: float) -> void:
 	if sim.mode == "dying" and now > sim.die_at: _show_end(false)
 	if sim.mode == "title": sim.p.yaw += dt * .05
 	if opening: opening.before(dt)
+	if thief: thief.before(dt)
 	if sim.mode != "pause" and sim.mode != "chapter": view.step_hatch(dt)
 	view.step_bits(0.0 if sim.mode == "pause" or hud.big_map else dt)
 	if hud.big_map: _map_keys(dt)
-	if not (opening and sim.mode == "pause"):   # a paused scene holds its last picture
+	if not ((opening or thief) and sim.mode == "pause"):   # a paused scene holds its last picture
 		view.render(now, dt)
 		if opening:
 			opening.after()
-			if opening.done: opening = null
+			if opening.done:
+				opening = null
+				_save_dawn()
+				hud.peek_hud(4.0)
+		if thief:
+			thief.after()
+			if thief.done:
+				thief = null
+				_save_dawn()
+				hud.peek_hud(4.0)
 	sim.shake = maxf(0, sim.shake - dt * 2)
 	sim.roll *= maxf(0, 1 - dt * 8)
 	sim.punch = maxf(0, sim.punch - dt * 5)
@@ -357,7 +424,7 @@ func _process(delta: float) -> void:
 	if hud_t <= 0:
 		hud_t = .1
 		if sim.mode != "title":
-			if opening and opening.handing < 0: prompts = []
+			if (opening and opening.handing < 0) or (thief and thief.handing < 0): prompts = []
 			else: prompts = sim.verbs()
 			hud.refresh(prompts, sim.track_at() if prompts.is_empty() else "", pad_on, Input.mouse_mode != Input.MOUSE_MODE_CAPTURED)
 		sfx.ambience(sim.night, sim.raining(), sim.near_water(sim.p.x, sim.p.y, 3), .5 + sin(sim.wind * 3) * .5, .1)
@@ -409,11 +476,17 @@ func _attack(kind: String) -> void:
 func _dodge() -> void:
 	if _playing(): sim.dodge()
 func _sniff() -> void:
-	if _playing(): sim.sniff()
+	if _playing():
+		sim.sniff()
+		hud.peek_hud(5.0)
 func _call() -> void:
-	if _playing(): sim.call_out()
+	if _playing():
+		sim.call_out()
+		hud.peek_hud(3.5)
 func _call2() -> void:
-	if _playing(): sim.call2()
+	if _playing():
+		sim.call2()
+		hud.peek_hud(3.5)
 func _on_resize() -> void:
 	if hud.big_map: hud.fill_map()
 
@@ -432,6 +505,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 			return
 		if sim.mode in ["hatch", "scene"]:
 			if code == KEY_E or code == KEY_SPACE: interact()
+			elif thief and code == KEY_F: thief.choose("attack")
+			elif thief and code == KEY_SHIFT: thief.choose("run")
+			elif thief and code == KEY_V: thief.choose("call")
 			return
 		if sim.mode != "play": return
 		if hud.big_map:
@@ -450,12 +526,16 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_V: _call()
 			KEY_B: _call2()
 			KEY_M: toggle_map()
+			KEY_H: hud.peek_hud(4.5)
 			KEY_N: hud.nums.visible = not hud.nums.visible
 	elif ev is InputEventMouseMotion:
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and sim.mode in ["play", "hatch", "scene"] and not hud.big_map:
 			var mm := ev as InputEventMouseMotion
 			if opening and opening.handing < 0:
 				opening.look(Vector2(mm.relative.x, -mm.relative.y) * .0018)
+				return
+			if thief and thief.handing < 0:
+				thief.look(Vector2(mm.relative.x, -mm.relative.y) * .0018)
 				return
 			sim.p.yaw += mm.relative.x * .0025
 			sim.p.pitch = clampf(sim.p.pitch - mm.relative.y * .0025, -1.1, 1.1)
@@ -465,8 +545,9 @@ func _unhandled_input(ev: InputEvent) -> void:
 		_set_pad(false)
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			if sim.mode in ["play", "hatch", "scene", "chapter"] and not hud.big_map: _capture()
-			return
+			if not (thief and thief.choosing()): return   # a choice is never lost to catching the pointer
 		if sim.mode in ["hatch", "scene"]:
+			if thief and mb.button_index == MOUSE_BUTTON_LEFT: thief.choose("attack")
 			interact()
 			return
 		if mb.button_index == MOUSE_BUTTON_LEFT: _attack("bite")
@@ -533,7 +614,10 @@ func _poll_pad(dt: float) -> void:
 		return
 	if sim.mode in ["hatch", "scene"]:
 		_pad_look(right, dt)
-		if hit.call("cross") or hit.call("r2"): interact()
+		if thief and hit.call("r2"): thief.choose("attack")
+		elif thief and hit.call("l2"): thief.choose("run")
+		elif thief and hit.call("triangle"): thief.choose("call")
+		elif hit.call("cross") or hit.call("r2"): interact()
 		return
 	if sim.mode != "play": return
 	if hud.big_map:
@@ -557,7 +641,7 @@ func _poll_pad(dt: float) -> void:
 	if not down.circle: circle_t = 0
 	var press := { cross = interact, circle = circle, square = _sniff, triangle = _call,
 		r2 = func() -> void: _attack("bite"), r1 = func() -> void: _attack("claw"), l1 = func() -> void: _attack("tail"), down = _call2,
-		right = carry, up = toggle_map, touchpad = toggle_map, create = toggle_map }
+		left = func() -> void: hud.peek_hud(4.5), right = carry, up = toggle_map, touchpad = toggle_map, create = toggle_map }
 	for n: String in press:
 		if hit.call(n):
 			(press[n] as Callable).call()
@@ -568,6 +652,9 @@ func _pad_look(st: Vector2, dt: float) -> void:
 	var rate: float = LOOK[look_speed][1]
 	if opening and opening.handing < 0:
 		opening.look(Vector2(st.x, -st.y * .65 * (-1.0 if invert else 1.0)) * rate * .6 * dt)
+		return
+	if thief and thief.handing < 0:
+		thief.look(Vector2(st.x, -st.y * .65 * (-1.0 if invert else 1.0)) * rate * .6 * dt)
 		return
 	sim.p.yaw += st.x * rate * dt
 	sim.p.pitch = clampf(sim.p.pitch - st.y * rate * .65 * dt * (-1.0 if invert else 1.0), -1.1, 1.1)

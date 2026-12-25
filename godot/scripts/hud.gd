@@ -73,8 +73,10 @@ var end_cause: Label
 var end_stats: Label
 var end_log: RichTextLabel
 var keep_btn: Button
+var dawn_btn: Button
 var again_btn: Button
 var resume_btn: Button
+var continue_btn: Button
 var begin_btn: Button
 var keys_lbls: Array[RichTextLabel] = []
 var snd_btns: Array[Button] = []
@@ -88,6 +90,7 @@ var loading: Control
 var master_btn: Button
 var amb_btn: Button
 var reduced_btn: Button
+var hud_btn: Button
 var qual_btn: Button
 var qual_btns: Array[Button] = []
 var goal_banner: PanelContainer
@@ -131,6 +134,10 @@ var _sb_stats_card: StyleBoxFlat
 var _sb_bar_bg: StyleBoxFlat
 var _sb_bar_fill: StyleBoxFlat
 var _sb_bar_trail: StyleBoxFlat
+var dynamic_hud := true
+var _hud_peek_t := 0.0
+var _hud_alpha := 1.0
+var _map_alpha := 1.0
 
 func _is_reduced() -> bool:
 	return bool(game.get("reduced")) if game != null else false
@@ -580,6 +587,10 @@ func _build_menus() -> void:
 	var sub := _label("You are a young Tyrannosaurus. Live through it.", 16, DIM)
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(sub)
+	continue_btn = _button("Continue", func() -> void:
+		if game.has_method("continue_life"): game.continue_life(), true)
+	continue_btn.visible = false
+	v.add_child(continue_btn)
 	begin_btn = _button("Hatch", func() -> void: game.on_begin(seed_in.text), true)
 	v.add_child(begin_btn)
 	seed_in = LineEdit.new()
@@ -630,12 +641,15 @@ func _build_menus() -> void:
 	reduced_btn = _button("Reduced motion: off", func() -> void:
 		if game.has_method("toggle_reduced"): game.toggle_reduced(), false, true)
 	grid.add_child(reduced_btn)
+	hud_btn = _button("HUD: dynamic", func() -> void:
+		if game.has_method("toggle_dynamic_hud"): game.toggle_dynamic_hud(), false, true)
+	grid.add_child(hud_btn)
 	qual_btn = _button("Graphics: high", func() -> void:
 		if game.has_method("cycle_quality"): game.cycle_quality(), false, true)
 	qual_btns.append(qual_btn)
 	grid.add_child(qual_btn)
 	restart_btn = _button("Start a new life", _restart, false, true)
-	grid.add_child(restart_btn)
+	v.add_child(restart_btn)
 	v.add_child(_divider(Color(INK, 0.14), 1.0))
 	v.add_child(_keys_label())
 
@@ -689,6 +703,10 @@ func _build_menus() -> void:
 	v.add_child(end_log)
 	keep_btn = _button("Keep living here", func() -> void: game.keep_living(), true)
 	v.add_child(keep_btn)
+	dawn_btn = _button("Wake at Dawn", func() -> void:
+		if game.has_method("wake_at_dawn"): game.wake_at_dawn(), true)
+	dawn_btn.visible = false
+	v.add_child(dawn_btn)
 	again_btn = _button("Live another life", func() -> void: game.begin(randi()), true)
 	v.add_child(again_btn)
 	_same_btn = _button("Same world again", func() -> void: game.begin(sim.seed))
@@ -705,18 +723,24 @@ func _wire_all_focus() -> void:
 
 func _wire_title_focus() -> void:
 	if not is_inside_tree(): return
-	begin_btn.focus_neighbor_top = begin_btn.get_path_to(_title_snd_btn)
+	var top_btn: Control = continue_btn if (continue_btn != null and continue_btn.visible) else begin_btn
+	if continue_btn != null and continue_btn.visible:
+		continue_btn.focus_neighbor_top = continue_btn.get_path_to(_title_snd_btn)
+		continue_btn.focus_neighbor_bottom = continue_btn.get_path_to(begin_btn)
+		continue_btn.focus_neighbor_left = continue_btn.get_path_to(continue_btn)
+		continue_btn.focus_neighbor_right = continue_btn.get_path_to(continue_btn)
+	begin_btn.focus_neighbor_top = begin_btn.get_path_to(continue_btn if (continue_btn != null and continue_btn.visible) else _title_snd_btn)
 	begin_btn.focus_neighbor_bottom = begin_btn.get_path_to(seed_in)
 	begin_btn.focus_neighbor_left = begin_btn.get_path_to(begin_btn)
 	begin_btn.focus_neighbor_right = begin_btn.get_path_to(begin_btn)
 	seed_in.focus_neighbor_top = seed_in.get_path_to(begin_btn)
 	seed_in.focus_neighbor_bottom = seed_in.get_path_to(_title_snd_btn)
 	_title_snd_btn.focus_neighbor_top = _title_snd_btn.get_path_to(seed_in)
-	_title_snd_btn.focus_neighbor_bottom = _title_snd_btn.get_path_to(begin_btn)
+	_title_snd_btn.focus_neighbor_bottom = _title_snd_btn.get_path_to(top_btn)
 	_title_snd_btn.focus_neighbor_left = _title_snd_btn.get_path_to(_title_qual_btn)
 	_title_snd_btn.focus_neighbor_right = _title_snd_btn.get_path_to(_title_qual_btn)
 	_title_qual_btn.focus_neighbor_top = _title_qual_btn.get_path_to(seed_in)
-	_title_qual_btn.focus_neighbor_bottom = _title_qual_btn.get_path_to(begin_btn)
+	_title_qual_btn.focus_neighbor_bottom = _title_qual_btn.get_path_to(top_btn)
 	_title_qual_btn.focus_neighbor_left = _title_qual_btn.get_path_to(_title_snd_btn)
 	_title_qual_btn.focus_neighbor_right = _title_qual_btn.get_path_to(_title_snd_btn)
 
@@ -726,10 +750,10 @@ func _wire_pause_focus() -> void:
 		[_pause_snd_btn, master_btn],
 		[amb_btn, look_btn],
 		[inv_btn, reduced_btn],
-		[qual_btn, restart_btn],
+		[hud_btn, qual_btn],
 	]
 	resume_btn.focus_neighbor_bottom = resume_btn.get_path_to(_pause_snd_btn)
-	resume_btn.focus_neighbor_top = resume_btn.get_path_to(qual_btn)
+	resume_btn.focus_neighbor_top = resume_btn.get_path_to(restart_btn)
 	resume_btn.focus_neighbor_left = resume_btn.get_path_to(resume_btn)
 	resume_btn.focus_neighbor_right = resume_btn.get_path_to(resume_btn)
 	for r in rows.size():
@@ -737,8 +761,8 @@ func _wire_pause_focus() -> void:
 		var right: Control = rows[r][1]
 		var up_l: Control = resume_btn if r == 0 else rows[r - 1][0]
 		var up_r: Control = resume_btn if r == 0 else rows[r - 1][1]
-		var dn_l: Control = resume_btn if r == rows.size() - 1 else rows[r + 1][0]
-		var dn_r: Control = resume_btn if r == rows.size() - 1 else rows[r + 1][1]
+		var dn_l: Control = restart_btn if r == rows.size() - 1 else rows[r + 1][0]
+		var dn_r: Control = restart_btn if r == rows.size() - 1 else rows[r + 1][1]
 		left.focus_neighbor_top = left.get_path_to(up_l)
 		left.focus_neighbor_bottom = left.get_path_to(dn_l)
 		left.focus_neighbor_left = left.get_path_to(right)
@@ -747,11 +771,16 @@ func _wire_pause_focus() -> void:
 		right.focus_neighbor_bottom = right.get_path_to(dn_r)
 		right.focus_neighbor_left = right.get_path_to(left)
 		right.focus_neighbor_right = right.get_path_to(left)
+	restart_btn.focus_neighbor_top = restart_btn.get_path_to(hud_btn)
+	restart_btn.focus_neighbor_bottom = restart_btn.get_path_to(resume_btn)
+	restart_btn.focus_neighbor_left = restart_btn.get_path_to(restart_btn)
+	restart_btn.focus_neighbor_right = restart_btn.get_path_to(restart_btn)
 
 func _wire_end_focus(full: bool) -> void:
 	if not is_inside_tree(): return
 	var list: Array[Control] = []
 	if full: list.append(keep_btn)
+	if not full and dawn_btn != null and dawn_btn.visible: list.append(dawn_btn)
 	list.append(again_btn)
 	list.append(_same_btn)
 	for i in list.size():
@@ -792,6 +821,40 @@ func set_extra_options(master_pct: int, amb_pct: int, reduced_on: bool, quality_
 	if amb_btn: amb_btn.text = "Ambience: %d%%" % clampi(amb_pct, 0, 200)
 	if reduced_btn: reduced_btn.text = "Reduced motion: %s" % ("on" if reduced_on else "off")
 	for b in qual_btns: b.text = "Graphics: %s" % quality_name.to_lower()
+
+func set_hud_mode(dyn: bool) -> void:
+	dynamic_hud = dyn
+	if hud_btn: hud_btn.text = "HUD: dynamic" if dyn else "HUD: always"
+	if not dyn:
+		_hud_alpha = 1.0
+		_map_alpha = 1.0
+
+func peek_hud(secs: float = 4.5) -> void:
+	_hud_peek_t = maxf(_hud_peek_t, secs)
+
+func set_save_info(info: Dictionary) -> void:
+	var has := not info.is_empty()
+	if continue_btn:
+		continue_btn.visible = has
+		if has: continue_btn.text = "Continue (Day %d · %s)" % [int(info.day), String(info.stage_name)]
+	if dawn_btn:
+		dawn_btn.visible = has
+		if has: dawn_btn.text = "Wake at Dawn (Day %d)" % int(info.day)
+	if is_inside_tree():
+		_wire_title_focus()
+		_wire_end_focus(keep_btn != null and keep_btn.visible)
+
+func restore_explored(bytes: PackedByteArray) -> void:
+	if bytes.size() != WorldGen.W * WorldGen.H or sim == null or sim.w == null: return
+	explored = bytes.duplicate()
+	map_img.fill(Color(0, 0, 0, 0))
+	for y in WorldGen.H:
+		for x in WorldGen.W:
+			var i := y * WorldGen.W + x
+			if explored[i]:
+				var c: Array = WorldGen.BIOME[sim.w.t[i]].c
+				map_img.set_pixel(x, y, Color8(c[0], c[1], c[2]))
+	map_dirty = true
 
 # ---------------- messages & combat cues ----------------
 func toast(t: String) -> void:
@@ -946,7 +1009,7 @@ func _icon_dot(c: Control, at: Vector2, r: float, col: Color) -> void:
 func _draw_legend() -> void:
 	var font := ThemeDB.fallback_font
 	var items := [
-		["explore", "Explore"],
+		["landmark", "Landmark"],
 		["family", "Family"],
 		["carcass", "Carcass"],
 		["scent", "Scent clouds"],
@@ -962,9 +1025,8 @@ func _draw_legend() -> void:
 		var at := Vector2(x, y)
 		var kind: String = items[i][0]
 		match kind:
-			"explore":
-				_icon_dot(_legend_c, at, 8.0, Color("#f6e7a8"))
-				_legend_c.draw_string(font, at + Vector2(-3.5, 4.5), "?", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color("#20180a"))
+			"landmark":
+				_icon_dot(_legend_c, at, 4.5, INK)
 			"family":
 				_icon_dot(_legend_c, at, 5.5, Color("#8ee08a"))
 			"carcass":
@@ -1054,14 +1116,7 @@ func _draw_map(c: Control, bigv: bool) -> void:
 			c.draw_circle(at, 3.0 * px, INK)
 			if bigv: label.call(String(WorldGen.NAMES.get(key, key)), at - Vector2(0, 8), INK)
 
-	# goals & markers
-	if sim.stage() == 0:
-		for q in sim.spots:
-			if q.get("done", false): continue
-			var at := Vector2(X.call(q.x), Y.call(q.y))
-			var r := (10.0 if bigv else 7.0) * px
-			_icon_dot(c, at, r, Color("#f6e7a8"))
-			c.draw_string(font, at + Vector2(-r * 0.45, r * 0.55), "?", HORIZONTAL_ALIGNMENT_LEFT, -1, int(r * 1.6), Color("#20180a"))
+	# goals & markers (Act I Baby uses organic curiosity & scent rather than floating '?' chore icons)
 	if sim.stage() == 3:
 		for q in sim.marks:
 			var at := Vector2(X.call(q.x), Y.call(q.y))
@@ -1138,15 +1193,18 @@ func set_big_map(on: bool) -> void:
 
 func fill_map() -> void:
 	var st := sim.stage()
-	var goals := sim.goals_now()
-	var t := "[font_size=26][b]%s[/b][/font_size]\n[color=#c9bfa4]%s[/color]\n\n" % [Rules.STAGE[st].name, Rules.STAGE[st].goal]
-	var all := true
-	for g in goals:
-		if not g.done: all = false
-		var tail := "[color=#9fc27a]Done[/color]" if g.done else ("[color=#ffd890]%d of %d[/color]" % [g.n, g.need] if g.need > 1 else "")
-		t += "%s  %s   %s\n" % ["[color=#9fc27a]✓[/color]" if g.done else "[color=#c9bfa4]○[/color]", g.label, tail]
-	t += "\n[color=#c9bfa4]%s[/color]" % ("All done. You will grow up once you are safe." if all else "Every goal you finish makes you grow.")
-	goals_lbl.text = t
+	if st == 0:
+		goals_lbl.text = Story.map_summary(sim)
+	else:
+		var goals := sim.goals_now()
+		var t := "[font_size=26][b]%s[/b][/font_size]\n[color=#c9bfa4]%s[/color]\n\n" % [Rules.STAGE[st].name, Rules.STAGE[st].goal]
+		var all := true
+		for g in goals:
+			if not g.done: all = false
+			var tail := "[color=#9fc27a]Done[/color]" if g.done else ("[color=#ffd890]%d of %d[/color]" % [g.n, g.need] if g.need > 1 else "")
+			t += "%s  %s   %s\n" % ["[color=#9fc27a]✓[/color]" if g.done else "[color=#c9bfa4]○[/color]", g.label, tail]
+		t += "\n[color=#c9bfa4]%s[/color]" % ("All done. You will grow up once you are safe." if all else "Every goal you finish makes you grow.")
+		goals_lbl.text = t
 	var p := sim.p
 	var word := func(v: float) -> String: return "[color=#9fc27a]good[/color]" if v > 70 else "[color=#f3ead2]fair[/color]" if v > 35 else "[color=#ffd890]low[/color]" if v > 12 else "[color=#ff7a60]very low[/color]"
 	var b := "[font_size=22][b]Your body[/b][/font_size]\n"
@@ -1507,6 +1565,35 @@ func step(dt: float) -> void:
 		var moving := absf(_disp_hp - sim.p.hp) > 0.05 or absf(_disp_food - sim.p.food) > 0.05 or absf(_disp_water - sim.p.water) > 0.05 or _trail_hp > _disp_hp + 0.1
 		if moving or low_any:
 			stats.queue_redraw()
+	# Dynamic RDR2-style HUD: smoothly fade vitals & minimap out during calm, healthy play
+	if _hud_peek_t > 0.0:
+		_hud_peek_t = maxf(0.0, _hud_peek_t - dt)
+	if dynamic_hud and _play_on and not big_map and sim.mode == "play" and sim.p != null:
+		var p := sim.p
+		var threat_now := sim.in_fight() or sim.danger_level() > 0.22
+		var want_vitals := 1.0 if (
+			p.hp < 78.0 or p.food < 55.0 or p.water < 55.0 or p.winded
+			or not _last_conds.is_empty() or threat_now
+			or p.eating != null or p.drinking or p.asleep or sim.flash > 0.02
+			or _hud_peek_t > 0.0
+		) else 0.0
+		var want_map := 1.0 if (
+			sim.sniff_t > sim.time or threat_now or sim.raining()
+			or _hud_peek_t > 0.0
+		) else 0.0
+		var kv := 1.0 - exp(-dt * (5.0 if want_vitals > _hud_alpha else 1.2))
+		var km := 1.0 - exp(-dt * (5.0 if want_map > _map_alpha else 1.1))
+		_hud_alpha = lerpf(_hud_alpha, want_vitals, kv)
+		_map_alpha = lerpf(_map_alpha, want_map, km)
+		stats.modulate.a = _hud_alpha
+		minimap.modulate.a = _map_alpha
+		clock.modulate.a = _map_alpha
+	else:
+		_hud_alpha = 1.0
+		_map_alpha = 1.0
+		stats.modulate.a = 1.0
+		minimap.modulate.a = 1.0
+		clock.modulate.a = 1.0
 	center.queue_redraw()
 	if big_map: big_map_c.queue_redraw()
 
@@ -1639,10 +1726,16 @@ func show_end(full: bool) -> void:
 		else: txt += "[color=#c9bfa4]Day %d[/color]  %s\n" % [c.day, c.t]
 	end_log.text = txt + "\n[color=#c9bfa4]World seed %d[/color]" % sim.seed
 	keep_btn.visible = full
+	var has_dawn := not full and Story.has_save()
+	if dawn_btn:
+		dawn_btn.visible = has_dawn
+		if has_dawn:
+			var info := Story.peek_save()
+			dawn_btn.text = "Wake at Dawn (Day %d)" % int(info.get("day", sim.day()))
 	_wire_end_focus(full)
 	show_menu(end_menu, true)
 	set_play_visible(false)
-	(keep_btn if full else again_btn).grab_focus()
+	(keep_btn if full else (dawn_btn if has_dawn else again_btn)).grab_focus()
 
 ## the list of controls, in words that fit the stage you are in. On the title it covers the whole life.
 func build_keys(title_mode: bool, pad: bool) -> void:
@@ -1666,8 +1759,9 @@ func build_keys(title_mode: bool, pad: bool) -> void:
 	if title_mode: rows.append([k.call("food"), "Call others to food as a baby. Call for a mate when you are grown"])
 	elif st == 0: rows.append([k.call("food"), "Call your family to food"])
 	elif st >= 2: rows.append([k.call("food"), "Attract a mate"])
+	if not title_mode and st == 0: rows.append([k.call("carry"), "Explore with a sibling, or let them eat first"])
 	if not title_mode and st == 3: rows.append([k.call("carry"), "Pick up meat for your young"])
-	rows.append([k.call("map"), "Map, goals and health. " + ("Options pauses" if pad else "P pauses")])
+	rows.append([k.call("map"), "Map, story & family. " + ("D-pad left peeks HUD · Options pauses" if pad else "H peeks HUD · P pauses")])
 	var t := ""
 	for r: Array in rows: t += "%s   %s\n" % [r[0], r[1]]
 	for l in keys_lbls: l.text = t.strip_edges()

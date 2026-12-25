@@ -398,7 +398,7 @@ func drive(e: Ent, now: float, me: Vector2, dt: float) -> void:
 	elif e.roar_t > now - .6 and e.roar_t != _voice:
 		_voice = e.roar_t
 		_once("roar", .3, 1.0, .75)
-	elif e.state == "eat" or e.job == "eat": _go("eat", .45)
+	elif e.state == "eat" or e.job == "eat" or e.act == "feed": _go("eat", .45)
 	elif e.act == "rest" and e.state != "fight" and e.state != "confront": _go("rest", 1.1)
 	elif e.act == "drink" or e.act == "dig" or e.act == "sniff":
 		_go("drink", .6)

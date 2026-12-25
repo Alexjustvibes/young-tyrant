@@ -430,9 +430,52 @@ func build_scene() -> void:
 	_build_motes()
 	_build_bits()
 	_build_prints()
+	wrecks = null
+	show_wrecks()
 	places = Node3D.new()
 	world.add_child(places)
 	build_places()
+
+## Broken eggs, and the tracks of what broke them. They stay, and you see them without sniffing.
+var wrecks: Node3D
+var _pressed: ShaderMaterial
+func show_wrecks() -> void:
+	if wrecks: wrecks.queue_free()
+	wrecks = Node3D.new()
+	world.add_child(wrecks)
+	var i := 0
+	for w: Dictionary in sim.F.get("wrecks", []):
+		var g := Egg.smashed(.165, 21 + i, Vector2(w.x, w.y) * M, w.a, func(x: float, z: float) -> float: return stand_at(x / M, z / M))
+		wrecks.add_child(g)
+		i += 1
+	for list: Array in sim.F.get("tracks", []):
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = (prints.toes as MultiMeshInstance3D).multimesh.mesh
+		mm.instance_count = list.size()
+		for k in list.size():
+			var s: Vector3 = list[k]
+			var up := Vector3(stand_at(s.x - 1, s.y) - stand_at(s.x + 1, s.y), 2 * M, stand_at(s.x, s.y - 1) - stand_at(s.x, s.y + 1)).normalized()
+			mm.set_instance_transform(k, Transform3D(Basis(Quaternion(Vector3.UP, up)) * Basis(Vector3.UP, -s.z).scaled(Vector3(.52, 1, .52)), Vector3(s.x * M, stand_at(s.x, s.y) + .03, s.y * M)))
+		if _pressed == null:
+			_pressed = ShaderMaterial.new()
+			_pressed.shader = Shader.new()
+			_pressed.shader.code = "shader_type spatial;
+render_mode cull_disabled, depth_draw_never;
+uniform sampler2D shape : filter_linear_mipmap;
+void fragment() {
+	vec4 c = texture(shape, UV);
+	ALBEDO = vec3(.045, .030, .020);
+	ROUGHNESS = .55;   // damp, where the crust is broken
+	NORMAL = normalize(NORMAL);
+	ALPHA = c.a * (1.0 - smoothstep(.66, .95, c.r)) * .92;
+}"
+			_pressed.set_shader_parameter("shape", _print_tex("toes"))
+		var mi := MultiMeshInstance3D.new()
+		mi.multimesh = mm
+		mi.material_override = _pressed
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		wrecks.add_child(mi)
 
 func _points(pts: PackedVector3Array, cols: PackedColorArray = PackedColorArray()) -> ArrayMesh:
 	var arr := []
@@ -1066,7 +1109,7 @@ func draw_ent(e: Ent, t: float, dt: float) -> void:
 		drop_view(e)
 		return
 	var d := Sim.dist(e, sim.p)
-	var vd: float = e.S.get("view", 900.0) if not e.S.is_empty() else 900.0
+	var vd: float = e.S.get("view", 1000.0) if not e.S.is_empty() else 900.0
 	if d > vd:
 		drop_view(e)
 		return
@@ -1250,10 +1293,13 @@ func render(t: float, dt: float) -> void:
 		sim.roll += (1.1 - sim.roll) * minf(1, dt * 9)
 	else:
 		lid_k += ((.86 if p.asleep else 0.0) - lid_k) * minf(1, dt * (1.5 if p.asleep else 3.0))
+	var tumble_arc := sin(clampf(1.0 - p.tumble_t / 0.72, 0.0, 1.0) * PI) if p.tumble_t > 0.0 else 0.0
 	var dip_to := -.3 if p.busy != null else -.45 if p.eating else -.6 if p.drinking else -.7 if p.asleep else 0.0
-	if not egg and p.hp > 0: cam_dip += (dip_to - cam_dip) * minf(1, dt * 5)
+	if tumble_arc > 0.0: dip_to = minf(dip_to, -0.56 * tumble_arc)
+	if not egg and p.hp > 0: cam_dip += (dip_to - cam_dip) * minf(1, dt * (9.0 if tumble_arc > 0.0 else 5.0))
 	var chew := sin(t * 9) * .03 if p.eating or p.drinking else 0.0
-	var eye := maxf(.09, eye0 * (.55 if p.crouch else 1.0) * (1 + cam_dip)) + (sin(p.bob) * Lm * .012 if p.moving and not reduced else 0.0) - (Lm * .08 if p.sniffing > sim.time else 0.0)
+	var bob_k := .016 if sim.stage() == 0 else .012
+	var eye := maxf(.09, eye0 * (.55 if p.crouch else 1.0) * (1 + cam_dip)) + (sin(p.bob) * Lm * bob_k if p.moving and not reduced else 0.0) - (Lm * .08 if p.sniffing > sim.time else 0.0)
 	var gy := stand_at(p.x, p.y)
 	var cp := Vector3(p.x * M, gy + eye + (maxf(0, -gy) * .6 if sim.in_water(p.x, p.y) else 0.0), p.y * M)
 	var held: Ent = sim.carry.by if sim.carry != null else null
@@ -1313,15 +1359,18 @@ func render(t: float, dt: float) -> void:
 		sh_yaw = sx * 0.020 * shake_mag
 		sh_roll = sr * 0.040 * shake_mag
 
+	var tumble_pitch := -tumble_arc * (0.08 if reduced else 0.22)
+	var tumble_roll := (tumble_arc * 0.42 * p.tumble_dir) if not reduced else 0.0
+	var waddle_roll := (cos(p.bob * 0.5) * (0.018 if p.sprint else 0.011)) if (sim.stage() == 0 and p.moving and p.tumble_t <= 0.0 and not reduced) else 0.0
 	var yaw_eff := p.yaw + atk_yaw + sh_yaw
-	var pt := clampf(p.pitch + chew + atk_pitch + sh_pitch, -1.45, 1.45)
+	var pt := clampf(p.pitch + chew + atk_pitch + sh_pitch + tumble_pitch, -1.45, 1.45)
 	var cpt := cos(pt)
 	var look_dir := Vector3(cos(yaw_eff) * cpt, sin(pt), sin(yaw_eff) * cpt)
 	if absf(atk_fwd) > 0.0001:
 		cp += Vector3(cos(p.yaw), 0.0, sin(p.yaw)) * atk_fwd
 	cam.look_at_from_position(cp, cp + look_dir, Vector3.UP)
 	var sway := sin(t * 5) * .012 if p.winded and not reduced else 0.0
-	var tot_roll := (sim.roll + sway + sh_roll + atk_roll) if not reduced else (atk_roll)
+	var tot_roll := (sim.roll + sway + sh_roll + atk_roll + tumble_roll + waddle_roll) if not reduced else (atk_roll)
 	if absf(tot_roll) > 0.0001: cam.rotate_object_local(Vector3(0, 0, 1), tot_roll)
 	var want := 75.0 + (4.0 if p.sprint and not reduced else 0.0) - (sim.punch * 6.0 if not reduced else 0.0) + atk_fov
 	fov += (want - fov) * minf(1, dt * 14)
@@ -1347,7 +1396,7 @@ func render(t: float, dt: float) -> void:
 			draw_ent(e, t, dt)
 		else:
 			var d := Sim.dist(e, p)
-			var vd: float = e.S.get("view", 900.0) if not e.S.is_empty() else 900.0
+			var vd: float = e.S.get("view", 1000.0) if not e.S.is_empty() else 900.0
 			if d <= vd:
 				pending.append([d, e])
 	if not pending.is_empty():

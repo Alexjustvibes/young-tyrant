@@ -109,6 +109,8 @@ var dwell := 0.0
 var pact := ""
 var pal: Ent = null
 var prey: Ent = null
+var hunt_end := 0.0      # your mother: when she gives up on it
+var chase := 0.0
 var roam: Variant = null
 var roam_t := 0.0
 var scan_t := 0.0
@@ -124,6 +126,11 @@ var tired_t := 0.0
 var nuz_t := 0.0
 var cuddle := 0.0
 var dig_t := 0.0
+var nature := ""           # sibling personality: "bold", "gentle", "little"
+var bond := 0.0
+var escort_t := 0.0
+var stalk_play_t := 0.0
+var share_thanks := false
 
 # carcasses
 var born := 0.0

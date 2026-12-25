@@ -5,11 +5,14 @@ extends RefCounted
 ## `ui` (a SimUI), which main.gd fills in. Units: 1 = 0.25 m. Positions are (x, y) on the map;
 ## the 3D view puts map y on Godot's z axis.
 
-const DAY := 360.0              # seconds in a day
-const HUNGER := 0.2             # per second
-const THIRST := 0.22
+const DAY := 600.0              # seconds in a day (10-minute narrative pace)
+const HUNGER := 0.115           # per second (unhurried calm exploration; sprinting & injury still carry real stakes)
+const THIRST := 0.13
 const ROAM := 520.0             # how far from the nest your mother lets a baby go
 const ROAM_NIGHT := 110.0
+const EARSHOT := 560.0          # how far off your mother still hears you call (140 m). Further than that you are on your own
+# While you are a baby the big animals keep their distance from the nest: how near they may start or wander, in world units (4 to a metre)
+const KEEP_OFF := { edmonto = 800.0, trike = 800.0, ankylo = 800.0, pachy = 700.0, raptor = 1100.0, trood = 650.0, trex = 1200.0, croc = 500.0, thesc = 380.0 }
 const POP := { edmonto = 11, trike = 9, ankylo = 7, pachy = 8, thesc = 46, didel = 26, raptor = 6, croc = 22, mesodma = 28, gar = 18, trood = 6 }
 const FAMILY := ["mother", "sibling", "mate", "chick"]
 const MALE := ["#463a30", "#55402e", "#3e3a34", "#6a4c38"]
@@ -243,6 +246,7 @@ func ent(sp: String, x: float, y: float, o: Dictionary = {}) -> Ent:
 	ents.append(e)
 	_index_dirty = true
 	return e
+func keep_off(sp: String) -> float: return float(KEEP_OFF.get(sp, 0.0)) if F.get("stage", 0) == 0 else 0.0
 func random_tile(test: Callable, avoid: Variant, min_d: float, tries: int = 800) -> Variant:
 	for k in tries:
 		var x := (4 + rng.randf() * (W - 8)) * T
@@ -253,7 +257,7 @@ func spawn_group(sp: String, avoid: Variant, min_d: float, at: Variant = null, n
 	var S: Dictionary = Species.ALL[sp]
 	var pos: Variant = at
 	if pos == null:
-		pos = random_tile(func(k: String, x: float, y: float) -> bool: return S.biomes.has(k) and (sp != "croc" or w.depth[t_idx(x, y)] > 0.45), avoid, min_d)
+		pos = random_tile(func(k: String, x: float, y: float) -> bool: return S.biomes.has(k) and (sp != "croc" or w.depth[t_idx(x, y)] > 0.45) and Vector2(x, y).distance_to(nest_pos()) > keep_off(sp), avoid, min_d)
 	var out: Array[Ent] = []
 	if pos == null: return out
 	var n := n0 if n0 else int(S.group[0]) + floori(rng.randf() * (int(S.group[1]) - int(S.group[0]) + 1))
@@ -338,13 +342,13 @@ func kin(e: Variant) -> bool: return e is Ent and e.tag != "" and e.tag != "male
 func big_rex(e: Ent) -> bool: return e.sp == "trex" and not kin(e)
 
 func spawn_male(at: Variant = null, o: Dictionary = {}) -> Ent:
-	var pos: Variant = at if at != null else random_tile(func(k: String, _x: float, _y: float) -> bool: return k == "fern" or k == "forest" or k == "flats", Vector2(p.x, p.y), 420)
+	var pos: Variant = at if at != null else random_tile(func(k: String, _x: float, _y: float) -> bool: return (k == "fern" or k == "forest" or k == "flats") and Vector2(_x, _y).distance_to(nest_pos()) > keep_off("trex"), Vector2(p.x, p.y), 420)
 	if pos == null: return null
 	var opts := { tag = "male", scale = R(0.82, 1.02), col = pick(MALE) }
 	opts.merge(o, true)
 	return ent("trex", pos.x, pos.y, opts)
 func spawn_female(at: Variant = null, o: Dictionary = {}) -> Ent:
-	var pos: Variant = at if at != null else random_tile(func(k: String, x: float, y: float) -> bool: return (k == "fern" or k == "forest" or k == "flats") and reach_map[t_idx(x, y)] != 0, Vector2(p.x, p.y), 420)
+	var pos: Variant = at if at != null else random_tile(func(k: String, x: float, y: float) -> bool: return (k == "fern" or k == "forest" or k == "flats") and reach_map[t_idx(x, y)] != 0 and Vector2(x, y).distance_to(nest_pos()) > keep_off("trex"), Vector2(p.x, p.y), 420)
 	if pos == null: return null
 	var opts := { tag = "female", scale = R(0.86, 0.98), col = pick(FEM), interest = 0.0, rival = 0.0 }
 	opts.merge(o, true)
@@ -357,9 +361,17 @@ func populate() -> void:
 		for i in int(POP[sp]):
 			spawn_group(sp, Vector2(p.x, p.y), 300.0 if sp == "raptor" or sp == "trike" else 260.0 if sp == "croc" else 60.0 if sp == "mesodma" or sp == "gar" else 140.0)
 	var den: Vector2i = w.L.den
-	for e in spawn_group("raptor", null, 0, Vector2(den.x * T, den.y * T)): e.home = Vector2(den.x * T, den.y * T)
+	var lair := Vector2(den.x * T, den.y * T)
+	if lair.distance_to(n) < keep_off("raptor"):
+		var s: Variant = random_tile(func(k: String, _x: float, _y: float) -> bool: return Species.ALL.raptor.biomes.has(k), n, keep_off("raptor"))
+		if s != null: lair = s
+	for e in spawn_group("raptor", null, 0, lair): e.home = lair
 	var r: Vector2i = w.L.range
-	spawn_male(Vector2(r.x * T, r.y * T), { scale = 1.1, milky = true, home = Vector2(r.x * T, r.y * T) })
+	var his := Vector2(r.x * T, r.y * T)
+	if his.distance_to(n) < keep_off("trex"):
+		var s: Variant = random_tile(func(k: String, _x: float, _y: float) -> bool: return k == "fern" or k == "forest" or k == "flats", n, keep_off("trex"))
+		if s != null: his = s
+	spawn_male(his, { scale = 1.1, milky = true, home = his })
 	spawn_male(); spawn_male(); spawn_female(); spawn_female(); spawn_female()
 	if F.stage == 0 and not F.get("mother_dead", false):
 		var m := ent("trex", n.x + 24, n.y - 12, { tag = "mother", col = "#4e4032", job = "idle", fed_t = time + 25, food = R(62, 100), water = R(55, 90) })
@@ -372,7 +384,10 @@ func populate() -> void:
 		for i in int(F.get("chicks", 0)): add_chick()
 func add_sib(i: int) -> Ent:
 	var n := nest_pos()
-	return ent("trex", n.x + [-3.2, .8, 4.6][i % 3], n.y + [2.8, 4.4, 2.6][i % 3], { tag = "sibling", scale = p_scale() * [0.95, 0.85, 1.04][i % 3], col = ["#7a6448", "#86704e", "#6e5c46"][i % 3], slot = i, food = R(40, 80), water = R(50, 90), job = "idle" })
+	var tr: String = ["bold", "gentle", "little"][mini(2, i)]
+	var sc: float = [0.98, 0.87, 0.78][mini(2, i)]
+	var cl: String = ["#5e4632", "#a8926e", "#96865e"][mini(2, i)]
+	return ent("trex", n.x + [-3.2, .8, 4.6][i % 3], n.y + [2.8, 4.4, 2.6][i % 3], { tag = "sibling", nature = tr, scale = p_scale() * sc, col = cl, slot = i, food = R(40, 80), water = R(50, 90), job = "idle" })
 func add_chick() -> Ent:
 	var h: Vector2 = F.home
 	var a := rng.randf() * 6.28
@@ -523,9 +538,15 @@ func goal_add(id: String, n: int = 1) -> void:
 		if q.id == id: g = q
 	if g == null: return
 	var was: int = F.goals.get(id, 0)
-	if was >= g.need: return
 	var now_n := mini(int(g.need), was + n)
 	F.goals[id] = now_n
+	# Act I (Baby) is narrative-paced: quiet lived experiences shape habits & family bond instead of chore popups or rushing childhood
+	if stage() == 0:
+		if id == "explore": Story.record_habit(self, "boldness", 0.35 * n)
+		elif id == "play": Story.record_habit(self, "family_bond", 0.55 * n)
+		elif id == "night": Story.record_habit(self, "family_bond", 0.7 * n)
+		return
+	if was >= g.need: return
 	var label := Rules.goal_label(id, F)
 	var done := now_n >= int(g.need)
 	ui.goal_progress(id, label, now_n, int(g.need), done)
@@ -538,6 +559,11 @@ func goal_add(id: String, n: int = 1) -> void:
 	p.hp = minf(100, p.hp + 25)
 	toast(label + ": done. You have grown.")
 func goal_check() -> void:
+	if stage() == 0:
+		if not F.get("act1_done", false): return
+		if time - combat_t < 8 or play_fight != null or carry != null: return
+		next_stage()
+		return
 	for g in goals_now():
 		if not g.done: return
 	if time - combat_t < 8 or play_fight != null or carry != null or p.growth < Rules.STAGE[stage()].to - 0.3: return
@@ -653,6 +679,30 @@ func round_eggs(o: Variant, half: float) -> void:
 		if d.length() < gap:
 			d = (d if d.length() > .01 else Vector2.DOWN).normalized() * gap
 			o.x = q.x + d.x; o.y = q.y + d.y
+## A sibling comes up to you, not into you: it backs off, quickly but not at a bound, until no part of it is in your eyes.
+func keep_clear(e: Ent, dt: float) -> void:
+	if stage() != 0 or play_fight != null or carry != null: return
+	var fwd := Vector2(cos(e.dir), sin(e.dir))
+	var to_me := Vector2(p.x - e.x, p.y - e.y)
+	var on := fwd * clampf(to_me.dot(fwd), -size_of(e) * .5, size_of(e) * .48)   # the nearest part of it, tail to snout
+	var off := to_me - on
+	var gap := size_of(e) * .30
+	if off.length() >= gap: return
+	var way := -off.normalized() if off.length() > .05 else (-fwd if to_me.dot(fwd) >= 0 else fwd)
+	if to_me.dot(fwd) > size_of(e) * .3: way = (way - fwd).normalized()
+	var k := minf(gap - off.length(), 14.0 * dt)
+	e.x += way.x * k; e.y += way.y * k
+## Nobody stands where you are looking from: for the title, where nothing moves and the view turns all the way round.
+func stand_clear() -> void:
+	for e in ents:
+		var room := size_of(e) * .5 + 7.0
+		var d := Vector2(e.x - p.x, e.y - p.y)
+		if e.dead or d.length() >= room: continue
+		var way := d.normalized() if d.length() > .1 else Vector2.RIGHT.rotated(e.id * 2.4)
+		e.x = p.x + way.x * room
+		e.y = p.y + way.y * room
+		e.dir = way.orthogonal().angle()   # side on
+		if e.tag == "sibling": round_eggs(e, 1.4)
 func speed_mul() -> float: return Rules.STAGE[stage()].run
 var input_f := 0.0
 var input_s := 0.0
@@ -674,43 +724,81 @@ func update_player(dt: float) -> void:
 			p.x = m.x + cos(m.dir) * off_d
 			p.y = m.y + sin(m.dir) * off_d
 			p.crouch = false; p.eating = null; p.drinking = false
+	var dyaw := wrap_angle(p.yaw - p.prev_yaw)
+	p.prev_yaw = p.yaw
+	var inst_turn := (absf(dyaw) / maxf(0.01, dt)) if absf(dyaw) < 1.2 else 0.0
+	p.turn_rate = lerpf(p.turn_rate, inst_turn, minf(1.0, dt * 10.0))
+	if p.tumble_cd > 0.0: p.tumble_cd = maxf(0.0, p.tumble_cd - dt)
 	var f := input_f
 	var s := input_s
-	if carry != null or p.busy != null or p.sniffing > time:
+	if carry != null or p.busy != null or p.sniffing > time or p.tumble_t > 0.0:
 		f = 0; s = 0
 	var len := Vector2(f, s).length()
 	p.moving = len > 0.1
 	if p.asleep and (p.moving or not nightish()):
 		wake()
-		if not nightish(): toast("Morning.")
-	var sprinting := p.moving and input_run and not p.winded and not p.crouch and not has("broken") and not p.meat
+		if not nightish():
+			toast("Morning.")
+			ui.dawn(day())
+	var sprinting := p.moving and input_run and not p.winded and not p.crouch and not has("broken") and not p.meat and p.tumble_t <= 0.0
 	p.sprint = sprinting
 	var fx := cos(p.yaw)
 	var fy := sin(p.yaw)
+	var steady := clampf((p.growth - 2.0) / 18.0, 0.0, 1.0) if st == 0 else 1.0
+	var base := (1.4 + p.growth * 0.012) * 4.0 * (lerpf(0.84, 0.98, steady) if st == 0 else 1.0)
+	var tvx := 0.0
+	var tvy := 0.0
 	if p.moving:
 		p.eating = null
 		p.drinking = false
-		var base := (1.4 + p.growth * 0.012) * 4
 		var weak := 0.65 + 0.35 * p.hp / 40.0 if p.hp < 40 else 1.0
 		var sp := base * maxf(0.4, bio.speed) * (0.6 if p.crouch else 1.0) * (speed_mul() if sprinting else 1.0) * (0.5 if has("broken") else 1.0) * (0.8 if p.winded else 1.0) * (0.8 if p.meat else 1.0) * (0.9 if st == 3 else 1.0) * weak * minf(1, len)
 		p.spd = sp / maxf(0.2, len)
-		_step((fx * f - fy * s) / len * sp * dt, (fy * f + fx * s) / len * sp * dt)
-		p.bob += dt * (11.0 if sprinting else 6.5)
+		tvx = (fx * f - fy * s) / len * sp
+		tvy = (fy * f + fx * s) / len * sp
 		p.vx = fx * f - fy * s
 		p.vy = fy * f + fx * s
-		p.step_t -= dt * (1.8 if sprinting else 1.0)
-		if p.step_t <= 0:
-			p.step_t = 0.42
-			var rain_k := 0.72 if raining() else 1.0
-			ui.play("stepMid" if st == 3 else "stepMe", 0, (0.5 + st * 0.25) * rain_k)
-			if bio.cover >= 0.5 and not p.crouch: ui.play("rustle", 0, 0.15 * rain_k)
-			if bio.k == "shallow": ui.ripple(p.x, p.y, 0.6 + p_scale() * 2)
-		var ti := t_idx(p.x, p.y)
-		if ti != last_tile:
-			last_tile = ti
-			ui.reveal(p.x, p.y, 4 if night else 7)
 	else:
 		p.vx = 0; p.vy = 0
+	if p.tumble_t > 0.0:
+		p.tumble_t = maxf(0.0, p.tumble_t - dt)
+		var drag := maxf(0.0, 1.0 - dt * 4.5)
+		p.mvx *= drag
+		p.mvy *= drag
+		_step(p.mvx * dt, p.mvy * dt)
+	else:
+		var accel := (lerpf(5.5, 9.5, steady) if st == 0 else 14.0) if p.moving else (lerpf(6.8, 10.5, steady) if st == 0 else 16.0)
+		var ak := 1.0 - exp(-dt * accel)
+		p.mvx = lerpf(p.mvx, tvx, ak)
+		p.mvy = lerpf(p.mvy, tvy, ak)
+		var cur_spd := Vector2(p.mvx, p.mvy).length()
+		if cur_spd > 0.08:
+			_step(p.mvx * dt, p.mvy * dt)
+		if p.moving:
+			p.bob += dt * (10.5 if sprinting else 6.2)
+			p.step_t -= dt * (1.75 if sprinting else 1.0)
+			if p.step_t <= 0:
+				p.step_t = 0.42
+				var rain_k := 0.72 if raining() else 1.0
+				ui.play("stepMid" if st == 3 else "stepMe", 0, (0.5 + st * 0.25) * rain_k)
+				if bio.cover >= 0.5 and not p.crouch: ui.play("rustle", 0, 0.15 * rain_k)
+				if bio.k == "shallow": ui.ripple(p.x, p.y, 0.6 + p_scale() * 2)
+			var ti := t_idx(p.x, p.y)
+			if ti != last_tile:
+				last_tile = ti
+				ui.reveal(p.x, p.y, 4 if night else 7)
+		# Clumsy baby tumble: turning sharply while sprinting during early baby days
+		if st == 0 and sprinting and p.growth < 15.0 and p.tumble_cd <= 0.0 and p.turn_rate > 3.2 and cur_spd > base * 1.45 and not in_fight() and not in_water(p.x, p.y) and carry == null and p.busy == null:
+			p.tumble_t = 0.72
+			p.tumble_cd = 6.5
+			p.tumble_dir = 1.0 if dyaw >= 0.0 else -1.0
+			ui.play("rustle", 0, 0.75)
+			ui.play("chirp", 0, 0.65)
+			ui.burst(p.x, p.y, 0.08, { n = 10, color = "#6e5c40", spread = 0.9, up = 0.75, size = 0.035 })
+			ui.rumble(0.18, 0.42, 120)
+			if not F.get("told_tumble", false):
+				F.told_tumble = true
+				toast("Your legs tangle beneath you — still finding your footing.")
 	if p.lunge > 0:
 		var k := minf(p.lunge, dt)
 		var v := p_size() * 2.2 * k
@@ -917,6 +1005,10 @@ func pick_wander(e: Ent, r: float, home: Variant = null) -> void:
 	for k in 8:
 		var x: float = (home.x if home != null else e.x) + (rng.randf() - 0.5) * r * 2
 		var y: float = (home.y if home != null else e.y) + (rng.randf() - 0.5) * r * 2
+		if keep_off(e.sp) > 0 and not kin(e):   # not toward the nest, once they are near it
+			var n := nest_pos()
+			var there := Vector2(x, y).distance_to(n)
+			if there < keep_off(e.sp) and there < Vector2(e.x, e.y).distance_to(n) + 20: continue
 		if can_walk(e, x, y) and (S.biomes.is_empty() or S.biomes.has(biome_at(x, y).k) or k > 5):
 			e.tx = x
 			e.ty = y
@@ -955,7 +1047,7 @@ func pack(e: Ent, t: Object, secs: float) -> void:
 func end_fight(e: Ent, calm: float = 30.0) -> void:
 	e.state = e.after if e.after != "" else "wander"
 	e.after = ""; e.target = null; e.mv = null; e.mood = 0; e.fuse = 0; e.calm = time + calm; e.wait = 1; e.tx = e.x; e.ty = e.y
-	if e.job == "defend": e.job = "idle"
+	if e.job == "defend": e.job = "return" if e.carrying else "come" if e.tag == "mother" and F.stage == 0 else "idle"   # she goes on home with the food, or comes over to you
 func fight(e: Ent, dt: float) -> void:
 	var t: Object = e.target
 	var S: Dictionary = e.S
@@ -985,7 +1077,7 @@ func fight(e: Ent, dt: float) -> void:
 		return
 	var far: float = Vector2(e.x - e.post.x, e.y - e.post.y).length() if e.post != null else 0.0
 	var hunter: bool = S.diet == "meat"
-	if time > e.fight_end or d > (420 if hunter else 300) or far > (900 if hunter else 360) or e.stuck > 2:
+	if time > e.fight_end or d > (EARSHOT + 200 if e.tag == "mother" else 420.0 if hunter else 300.0) or far > (900 if hunter else 360) or e.stuck > 2:
 		end_fight(e, 30 if hunter else 12)
 		return
 	if e.sp == "croc" and mine and not near_water(t.x, t.y, 1):
@@ -1915,10 +2007,10 @@ func perceive(e: Ent, d: float, dt: float) -> void:
 		var nose := smells(e, d)
 		if (not sees and not nose) or calm: return
 		var bold: bool
-		if e.sp == "trood": bold = st == 0 or (st == 1 and night)
+		if e.sp == "trood": bold = (night or d < 34 or p.hp < 40) if st == 0 else (st == 1 and night)
 		else: bold = ratio < 1.9 or (ratio < 3.2 and (p.hp < 50 or has("bleeding")))
 		if not bold or (mom_near() and chance(0.93)):
-			if d < 150 * vis and ratio > 1.6:
+			if d < 150 * vis and (ratio > 1.6 or (st == 0 and e.sp == "trood")):   # by day they slip away from you
 				flee(e, p, 6)
 				soothe(e, 20)
 			return
@@ -2241,7 +2333,7 @@ func defend(e: Ent, t: Ent) -> void:
 	aggro(e, t, 30)
 	for o in group_of(t):
 		if o.state == "confront" and chance(0.7): aggro(o, e, 25)
-	if t.state == "fight" and t.target == p and chance(0.75): t.target = e
+	if t.state == "fight" and t.target == p and dist(t, e) < 130 and chance(0.75): t.target = e   # it does not know what is coming until she is close
 func worst(r: float, c: Variant = null) -> Ent:
 	var at: Variant = c if c != null else p
 	var best: Ent = null
@@ -2258,6 +2350,11 @@ func kin_eat(e: Ent, dt: float) -> void:
 	if c == null or c.dead or c.meat < 2 or e.food >= 94:
 		e.job = "idle"
 		e.meal = null
+		if e.share_thanks:
+			e.share_thanks = false
+			e.head_t = time + 3.5
+			e.cuddle = time + 3.5
+			say("chirp", e, 0.9)
 		return
 	var r := size_of(e) * 0.36 + 4
 	if dist(e, c) > r:
@@ -2268,6 +2365,14 @@ func kin_eat(e: Ent, dt: float) -> void:
 	var bite := minf(c.meat, (2.5 + 5 * e.scale) * dt)
 	c.meat -= bite
 	e.food = minf(100, e.food + bite * (1 + 3 * (1 - e.scale)))
+	if e.share_thanks and e.food > 74:
+		e.share_thanks = false
+		e.job = "idle"
+		e.meal = null
+		e.head_t = time + 3.5
+		e.cuddle = time + 3.5
+		say("chirp", e, 0.9)
+		toast("Your sibling finishes eating and nudges your flank.")
 	if c.meat <= 0: c.dead = true
 func follow(e: Ent, dt: float, d: float, near: float, side: float) -> void:
 	if d > near + 8:
@@ -2301,7 +2406,9 @@ func _go_mom(e: Ent, x: float, y: float, v: float, dt: float) -> bool:
 func sib_life(e: Ent, dt: float, d: float) -> void:
 	var n := nest_pos()
 	var m := find_tag("mother")
-	var base: Variant = m if m != null and dist(m, p) < 260 else p
+	var tr: String = e.nature if e.nature != "" else String(["bold", "gentle", "little"][mini(2, e.slot)])
+	var limping := bool(F.get("sib_limp", false)) and e.slot == int(F.get("thief", {}).get("hurt", 0))
+	var base: Variant = p if tr == "little" else (n if tr == "gentle" and dist(n, p) < 200 else (m if m != null and dist(m, p) < 260 else p))
 	var side := 1.0 if e.slot % 2 else -1.0
 	if d > 170 and e.doing != "tag": set_do(e, "tag", R(12, 20))   # you went off: catch up
 	if e.doing == "" or time > e.do_t:
@@ -2309,12 +2416,17 @@ func sib_life(e: Ent, dt: float, d: float) -> void:
 		for o in all_tag("sibling"):
 			if o != e and o.job == "idle" and o.doing != "tussle" and o.state != "fight" and dist(o, e) < 120 and not (play_fight != null and play_fight.s == o): free.append(o)
 		var prey: Ent = null
-		if not night:
+		if not night and not limping:
 			for o in ents:
-				if not o.dead and not o.hidden and o.sp == "mesodma" and dist(o, e) < 170:
+				if not o.dead and not o.hidden and o.sp == "mesodma" and dist(o, e) < (210 if tr == "bold" else 150):
 					prey = o
 					break
-		var k: String = weighted([["tag", 0.4 if night else 2.0], ["poke", 0.0 if night else 3.0], ["nap", 5.0 if night else 1.2], ["tussle", 1.6 if free.size() and not night else 0.0], ["chase", 2.2 if prey != null else 0.0], ["drink", 2.0 if water_spot != null and e.water < 60 and not night else 0.0]])
+		var w_tag := 4.5 if tr == "little" else (2.4 if tr == "gentle" else 1.5)
+		var w_poke := 3.6 if tr == "bold" else (2.2 if tr == "gentle" else 1.8)
+		var w_nap := (3.2 if limping else 2.4 if tr == "gentle" else 0.9) if not night else 5.0
+		var w_tuss := (2.6 if tr == "bold" else 1.1) if free.size() and not night and not limping else 0.0
+		var w_chase := (3.6 if tr == "bold" else 1.4) if prey != null else 0.0
+		var k: String = weighted([["tag", 0.4 if night else w_tag], ["poke", 0.0 if night else w_poke], ["nap", w_nap], ["tussle", w_tuss], ["chase", w_chase], ["drink", 2.0 if water_spot != null and e.water < 60 and not night else 0.0]])
 		if k == "tussle":
 			var o: Ent = pick(free)
 			set_do(e, "tussle", R(7, 13), { pal = o })
@@ -2327,15 +2439,17 @@ func sib_life(e: Ent, dt: float, d: float) -> void:
 	e.water = maxf(0, e.water - dt * 0.12)
 	match e.doing:
 		"tag":
-			follow(e, dt, d, 13 + e.slot * 5 + p_size() * 0.5, side)
+			follow(e, dt, d, 11 + e.slot * 4 + p_size() * 0.5, side)
 			return
-		"poke":   # nose about near the family: a few steps, then head down to sniff
+		"poke":   # nose about near the family: Bold ranges wider, Gentle stays near the nest
 			if e.dpt == null:
-				var s: Variant = spot_near(base.x, base.y, 10, 60)
+				var r0 := 22.0 if tr == "bold" else 6.0
+				var r1 := 92.0 if tr == "bold" else (38.0 if tr == "gentle" else 52.0)
+				var s: Variant = spot_near(base.x, base.y, r0, r1)
 				e.dpt = s if s != null else Vector2(e.x, e.y)
 				e.dwell = R(2, 5)
 			if not near2(e, e.dpt.x, e.dpt.y, 5):
-				_go_sib(e, e.dpt.x, e.dpt.y, 7, dt)
+				_go_sib(e, e.dpt.x, e.dpt.y, 5.0 if limping else 7.0, dt)
 				return
 			e.moving = false
 			e.act = "sniff"
@@ -2499,7 +2613,8 @@ func mom_life(e: Ent, dt: float, d: float) -> void:
 	else: face(e, p, dt, 1.5)
 func think_sib(e: Ent, dt: float, d: float) -> void:
 	e.act = ""
-	var want: float = p_scale() * [0.95, 0.85, 1.04][e.slot % 3]
+	e.creep = false
+	var want: float = p_scale() * [0.98, 0.87, 0.78][mini(2, e.slot)]
 	if absf(e.scale - want) > 0.004:
 		var k := e.hp / e.max_hp
 		e.scale = want
@@ -2543,6 +2658,45 @@ func think_sib(e: Ent, dt: float, d: float) -> void:
 		return
 	if p.asleep:
 		follow(e, dt, d, 9 + e.slot * 3, 1.0 if e.slot % 2 else -1.0)
+		return
+	# Gentle sibling checks on you automatically if you are hurt
+	if F.stage == 0 and e.nature == "gentle" and p.hp < 75.0 and d < 120.0 and time > e.nuz_t:
+		e.nuz_t = time + 55.0
+		e.head_t = time + 3.5
+		e.cuddle = time + 3.5
+		say("chirp", e, 0.7)
+		p.hp = minf(100.0, p.hp + 4.0)
+		return
+	# Play-stalk curiosity: when you crouch hidden in ferns nearby, sibling pauses and searches for you
+	if F.stage == 0 and p.crouch and p.hidden and d < 95.0 and d > 12.0 and play_fight == null:
+		e.stalk_play_t = time + 3.5
+		e.moving = false
+		e.act = "watch"
+		return
+	if e.stalk_play_t > time:
+		e.moving = false
+		e.act = "watch"
+		return
+	# Walking/exploring together ("Explore together" bonding verb)
+	if F.stage == 0 and e.escort_t > time:
+		var side := 1.0 if e.slot % 2 else -1.0
+		var big_near: Ent = null
+		for o in ents:
+			if not o.dead and not kin(o) and o.sp != "carcass" and size_of(o) > 18.0 and dist(e, o) < 180.0:
+				big_near = o
+				break
+		if big_near != null:
+			if e.nature == "gentle":
+				e.creep = true
+				follow(e, dt, d, 10.0, side)
+			else:
+				e.moving = false
+				face(e, big_near, dt, 4.0)
+				if chance(dt * 0.2): say("chirp", e, 0.7)
+			return
+		follow(e, dt, d, 13.0 + e.slot * 4.0, side)
+		if not e.moving: e.act = "sniff"
+		if chance(dt * 0.05): Story.record_habit(self, "family_bond", 0.08)
 		return
 	# juveniles drift apart: a little further off each day
 	if F.stage == 1 and F.claw and time > sib_roam_t:
@@ -2605,19 +2759,13 @@ func think_mother(e: Ent, dt: float, d: float) -> void:
 				if d > 60 or not near_water(p.x, p.y, 4): e.job = "idle"
 			return
 		"fetch":
-			if e.fpt == null: e.job = "idle"
-			elif move_to(e, e.fpt.x, e.fpt.y, S.speed * 2.4, dt):
-				if e.job_t == 0: e.job_t = time + R(6, 14)
-				if time > e.job_t:
-					e.job = "return"
-					e.carrying = true
-					e.fpt = null
-					e.job_t = 0
+			hunt(e, dt)
 			return
 		"return":
 			if move_to(e, n.x + 12, n.y - 8, S.speed * 2.2, dt) or Vector2(e.x - n.x - 12, e.y - n.y + 8).length() < 22:
 				e.carrying = false
 				e.job = "idle"
+				e.fed_t = time + R(90, 140)   # she stays with you a while, then goes again
 				e.food = minf(100, e.food + 40)
 				var cx := n.x + 9
 				var cy := n.y + 13
@@ -2628,7 +2776,11 @@ func think_mother(e: Ent, dt: float, d: float) -> void:
 				toast("Your mother has brought food to the nest.")
 				say("mother", e, 1)
 			return
-	if (p.food < 50 or e.begged) and time > e.fed_t and near_carcass(n, 120) == null and not night:
+	if time > e.fed_t - (45.0 if e.begged or p.food < 40 else 0.0) and not night and not raining():
+		var left := near_carcass(n, 120)   # no need while there is plenty left
+		if left != null and left.meat > 45 and time < e.fed_t + 60:
+			mom_life(e, dt, d)
+			return
 		start_fetch(e)
 		return
 	if d > (ROAM_NIGHT if night else ROAM) and time > e.retr_t and d < 1400:
@@ -2654,18 +2806,83 @@ func start_fetch(m: Ent) -> void:
 	if pt == null:
 		m.fed_t = time + 30
 		return
+	off_to_hunt(m, pt)
+	toast("Your mother goes to hunt. The nest is unguarded.")
+func off_to_hunt(m: Ent, by: Vector2) -> void:   # by: the way she goes first
 	m.job = "fetch"
-	m.fpt = pt
+	m.fpt = by
+	m.prey = null
 	m.job_t = 0
 	m.fed_t = time + 95
 	m.begged = false
-	toast("Your mother goes to hunt. The nest is unguarded.")
-	if chance(0.6):
+	m.carrying = false
+	m.creep = false
+## Her hunt, from beginning to end: out over the land, along the wind to something she can catch, low and slow for the last
+## stretch, a rush, a few mouthfuls for herself, and the rest goes home to you. You can follow her and watch.
+func hunt(e: Ent, dt: float) -> void:
+	var S: Dictionary = Species.ALL.trex
+	e.creep = false
+	e.running = false
+	if e.job_t > 0:   # over the kill
+		e.moving = false
+		e.act = "feed"
+		if time < e.job_t: return
+		e.job = "return"
+		e.job_t = 0
+		e.prey = null
+		e.carrying = true
+		return
+	if e.fpt != null:
+		if e.hunt_end <= 0: e.hunt_end = time + 110
+		if move_to(e, e.fpt.x, e.fpt.y, S.speed * 2.4, dt) or e.stuck > 3: e.fpt = null
+		return
+	if e.prey == null or e.prey.dead:
 		var n := nest_pos()
-		var s: Variant = find_spot(n.x + cos(a0 + 3) * 330, n.y + sin(a0 + 3) * 330, land_t, 10)
-		if s != null:
-			var t := ent("trood", s.x, s.y)
-			later.append([R(4, 12), start_stalk.bind(t)])
+		var best := 1e9
+		e.prey = null
+		for o in ents:
+			if o.dead or not (o.sp in ["thesc", "pachy"] or (o.sp == "edmonto" and o.calf)): continue
+			var home := Vector2(o.x, o.y).distance_to(n)
+			var far := dist(o, e)
+			if home < 300 or home > 1500 or far > 1300: continue
+			if far + home * .4 < best:
+				best = far + home * .4
+				e.prey = o
+	var q := e.prey
+	if q == null or time > e.hunt_end:   # nothing doing: she comes back with what she can find
+		_her_kill(e, null)
+		return
+	var d := dist(e, q)
+	if d < reach(e) * .55 + size_of(q) * .3:
+		say("bite", e, 1)
+		_her_kill(e, q)
+	elif d < 95 or e.chase > time:
+		if e.chase <= time:
+			e.chase = time + 9
+			say("growl", e, 1)
+			if q.state != "fight": flee(q, e, 7)
+		e.running = true
+		move_to(e, q.x, q.y, 46.0, dt)   # faster than she could keep up, for these few seconds
+	elif d < 210:
+		e.creep = true
+		move_to(e, q.x, q.y, S.speed * 1.7, dt)
+	else: move_to(e, q.x, q.y, S.speed * 2.6, dt)
+	if e.stuck > 4:
+		q.calm = time + 20
+		e.prey = null
+		e.stuck = 0
+		e.hunt_end -= 30
+func _her_kill(e: Ent, q: Ent) -> void:
+	if q != null:
+		var body := kill(q, e)
+		if body != null: body.dead = true   # it goes home in her jaws
+		e.food = minf(100, e.food + 25)
+	e.hunt_end = 0
+	e.chase = 0
+	e.job_t = time + R(9, 15)
+	if not F.get("first_hunt", false):   # the first time she is gone long enough for something to find the nest
+		F.first_hunt = true
+		e.job_t = maxf(e.job_t, float(F.get("out_t", 0.0)) + Thief.WAITS + 14)
 func start_carry(m: Ent, to: Variant) -> void:
 	if to == null:
 		m.job = "idle"
@@ -3011,16 +3228,25 @@ func call_help() -> void:
 	if chance(0.3 if night else 0.12): quiet += 25
 	var list: Array[Ent] = []
 	for o in ents:
-		if not o.dead and o.state != "leave" and o.state != "fight" and ((o.tag == "mother" and dist(o, p) < 950) or (o.tag == "sibling" and dist(o, p) < (240 if st else 600))): list.append(o)
+		if not o.dead and o.state != "leave" and o.state != "fight" and ((o.tag == "mother" and dist(o, p) < EARSHOT) or (o.tag == "sibling" and dist(o, p) < (240 if st else 600))): list.append(o)
 	list.sort_custom(func(a: Ent, b: Ent) -> bool: return dist(a, p) < dist(b, p))
 	if list.is_empty():
-		if st or find_tag("mother") == null: toast("Nobody answers.")
+		if F.get("mother_dead", false) == false and find_tag("mother") != null: toast("She is too far away to hear you.")
+		else: toast("Nobody answers.")
 		return
 	var k := list[0]
+	for o in list:   # your mother before any brother or sister, if she can hear you
+		if o.tag == "mother": k = o
+	if st == 0 and k.tag != "mother" and find_tag("mother") != null: toast("She is too far away to hear you.")
 	if play_fight != null and play_fight.s == k: end_play()
 	later.append([0.6, say.bind("mother" if k.tag == "mother" else "chirp", k, 1.0)])
 	k.meal = null
 	k.head_t = 0
+	k.fpt = null
+	k.prey = null
+	k.creep = false
+	k.job_t = 0
+	k.hunt_end = 0
 	var t := worst(320)
 	if t == null:
 		for o in ents:
@@ -3030,6 +3256,9 @@ func call_help() -> void:
 	if t != null:
 		k.job = "defend"
 		defend(k, t)
+		if k.tag == "mother":
+			later.append([0.7, say.bind("roar", k, 1.0)])
+			k.fight_end = time + 45   # it may take her a while to get here
 		if k.tag == "sibling":
 			for s in list:
 				if s != k and s.tag == "sibling" and dist(s, p) < 120: defend(s, t)
@@ -3296,6 +3525,10 @@ func verbs() -> Array[Dictionary]:
 				break
 		var nm: String = "your mother's body" if best.label == "Your mother" else "the " + ("rotten " if rotten(best) else "") + best.label.trim_suffix(" carcass")
 		_press(out, "Stop eating" if p.eating == best else ("Steal from " if eater != null else "Eat ") + nm, _eat_toggle.bind(best, eater))
+		if st == 0 and p.eating != best and best.meat > 4:
+			var hungry_sib := _hungriest_sib_near(best, 130.0)
+			if hungry_sib != null:
+				_press(out, "Let your sibling eat first", _share_food.bind(best, hungry_sib), "carry")
 		if st == 3 and F.get("chicks", 0) and best.meat > 10: _press(out, "Carry meat to your young", take_meat.bind(best), "carry")
 		return out
 	if near_water(p.x, p.y, 1) and (best == null or (kin(best) and play_fight == null)):
@@ -3314,8 +3547,12 @@ func verbs() -> Array[Dictionary]:
 			else: _press(out, "Nuzzle your mother", _nuzzle_mother.bind(e))
 		elif e.tag == "sibling":
 			if play_fight == null and e.state != "fight":
-				if time > e.tired_t: _press(out, "Play fight", start_play.bind(e))
+				if st == 0 and p.crouch:
+					_press(out, "Play-pounce!", _play_pounce.bind(e))
+				elif time > e.tired_t: _press(out, "Play fight", start_play.bind(e))
 				else: _press(out, "Nuzzle your sibling", nuzzle.bind(e))
+				if st == 0:
+					_press(out, "Stay near the nest" if e.escort_t > time else "Explore together", _toggle_escort.bind(e), "carry")
 			elif play_fight != null: _press(out, "Nip", attack.bind("bite"), "bite")
 		elif e.tag == "chick": _press(out, "Nuzzle your young", _nuzzle_chick.bind(e))
 		elif e.tag == "mate":
@@ -3365,14 +3602,73 @@ func _feed_young(young: Ent) -> void:
 	ui.play("bite", 0, 0.6)
 	if F.get("chicks", 0): goal_add("feed")
 func _eat_toggle(c: Ent, eater: Ent) -> void:
-	p.eating = null if p.eating == c else c
+	var was_eating := p.eating == c
+	p.eating = null if was_eating else c
+	if not was_eating and stage() == 0 and _hungriest_sib_near(c, 70.0) != null:
+		Story.record_habit(self, "family_bond", -0.25)
 	if eater != null and p.eating != null and chance(0.75): pack(eater, p, 35)
+func _hungriest_sib_near(at: Ent, r: float) -> Ent:
+	var best: Ent = null
+	var low := 88.0
+	for s in all_tag("sibling"):
+		if s.dead or s.state == "fight" or s.job == "eat" or dist(s, at) > r: continue
+		var limping := bool(F.get("sib_limp", false)) and s.slot == int(F.get("thief", {}).get("hurt", 0))
+		var eff := s.food - (20.0 if limping else 0.0)
+		if eff < low:
+			low = eff
+			best = s
+	return best
+func _share_food(c: Ent, sib: Ent) -> void:
+	if sib == null or sib.dead or c == null or c.dead: return
+	p.eating = null
+	sib.job = "eat"
+	sib.meal = c
+	sib.share_thanks = true
+	sib.bond += 1.5
+	Story.record_habit(self, "family_bond", 1.2)
+	ui.play("chirp", 0, 0.9)
+	toast("You step back and chirp. Your sibling trots over to eat.")
+func _toggle_escort(sib: Ent) -> void:
+	if sib == null or sib.dead: return
+	if sib.escort_t > time:
+		sib.escort_t = 0.0
+		say("chirp", sib, 0.6)
+		toast("Your sibling drifts back toward the nest.")
+	else:
+		sib.escort_t = time + 180.0
+		sib.doing = ""
+		sib.bond += 0.8
+		Story.record_habit(self, "family_bond", 0.6)
+		say("chirp", sib, 0.9)
+		toast("Your sibling trots up beside you.")
+func _play_pounce(sib: Ent) -> void:
+	if sib == null or sib.dead: return
+	p.crouch = false
+	p.lunge = 0.22
+	punch = 0.45
+	ui.play("chirp", 0, 1.0)
+	ui.play("rustle", 0, 0.7)
+	sib.hop = 0.65
+	sib.stalk_play_t = 0.0
+	sib.head_t = time + 2.5
+	sib.bond += 1.0
+	ui.burst(sib.x, sib.y, 0.15, { n = 10, color = "#6e5c40", spread = 0.9, up = 1.0, size = 0.04 })
+	Story.record_habit(self, "family_bond", 0.7)
+	Story.record_habit(self, "boldness", 0.5)
+	goal_add("play")
+	toast("You burst from the ferns! Your sibling leaps in surprise.")
 func _drink_toggle() -> void: p.drinking = not p.drinking
 func _sniff_spot(spot: Dictionary) -> void:
 	spot.done = true
 	ui.play("sniff", 0, 1)
 	punch = 0.3
 	toast(spot.text)
+	for s in all_tag("sibling"):
+		if s.escort_t > time and dist(s, p) < 85.0:
+			say("chirp", s, 0.75)
+			s.bond += 0.5
+			Story.record_habit(self, "family_bond", 0.4)
+			break
 	goal_add("explore")
 func _ask_water(e: Ent) -> void:
 	e.job = "pickup"
@@ -3639,7 +3935,8 @@ func director(dt: float) -> void:
 			return
 	if quiet < calm_for: return
 	quiet = 0
-	calm_for = R(26, 50) * ((1.35 if mom_near() else 1.1) if st == 0 else 1.0) * (0.8 if night else 1.0)
+	calm_for = R(26, 50) * (0.8 if night else 1.0) if st else R(70, 120) if night else R(200, 340)   # a baby's days are mostly quiet
+	if st == 0 and not night and (time < DAY * .33 + 260 or dist(p, nest_pos()) < 260): return      # and near the nest, entirely
 	trouble()
 func _at(d: float, a: float) -> Variant: return find_spot(p.x + cos(a) * d, p.y + sin(a) * d, land_t, 16)
 func trouble(kind: String = "") -> void:
@@ -3650,10 +3947,10 @@ func trouble(kind: String = "") -> void:
 	if kind == "":
 		var nest_full: bool = F.get("home") != null and ((F.get("chicks", 0) and not all_tag("chick").is_empty()) or F.get("clutch", 0)) and raid_now == null
 		var all := [
-			["stalk", 0.0 if safe else float([3, 4, 2, 0.4][st])],
+			["stalk", 0.0 if safe or (st == 0 and dist(p, nest_pos()) < 90) else float([1, 4, 2, 0.4][st])],
 			["prowler", 0.0 if safe else float([0, 1.6, 2.4, 2][st])],
-			["stampede", float([0.8, 1.6, 1.6, 1.4][st])],
-			["bull", float([0.7, 1.3, 1.5, 1.6][st])],
+			["stampede", 0.0 if st == 0 and dist(p, nest_pos()) < 260 else float([0.8, 1.6, 1.6, 1.4][st])],
+			["bull", float([0.0, 1.3, 1.5, 1.6][st])],
 			["night", 3.0 if night and st == 0 else 0.0],
 			["rival", 2.0 if st >= 2 and not F.get("has_mate", 0) else 0.0],
 			["pack", 1.0 if st == 3 and nest_full else 0.0],
@@ -3661,6 +3958,7 @@ func trouble(kind: String = "") -> void:
 		var opts: Array = []
 		for o: Array in all:
 			if o[1] > 0: opts.append(o)
+		if opts.is_empty(): return
 		kind = weighted(opts)
 	match kind:
 		"stalk":
@@ -3781,7 +4079,9 @@ func tick(dt: float) -> void:
 	var dnow := day()
 	if dnow != last_day:
 		last_day = dnow
-		toast("Day %d" % dnow)
+		if stage() == 0: Story.on_dawn(self, dnow)
+		else: toast("Day %d" % dnow)
+		ui.dawn(dnow)
 	update_player(dt)
 	_vis_cache = visibility()
 	_busy_targets.clear()
@@ -3804,11 +4104,13 @@ func tick(dt: float) -> void:
 			continue
 		step_trail(e)
 		think(e, dt)
-		if e.tag == "sibling": round_eggs(e, 1.0)
+		if e.tag == "sibling":
+			round_eggs(e, 1.0)
+			keep_clear(e, dt)
 		if e.sp != "carcass" and dd < 420 and e.moving: sounds(e, dd, dt)
 	director(dt)
 	heat_n = maxf(0, heat_n - dt * 0.12)
-	if F.eggs and F.stage == 0 and not F.get("late_one", false) and time > DAY * 1.05 and dist(p, nest_pos()) < 60:
+	if F.eggs and F.stage == 0 and not F.get("late_one", false) and time > DAY * 2.25 and dist(p, nest_pos()) < 75:
 		F.late_one = true
 		F.eggs -= 1
 		F.sibs += 1
@@ -3819,6 +4121,7 @@ func tick(dt: float) -> void:
 		ui.burst(at.x, at.y, 0.3, { n = 18, color = "#e6dcc4", spread = 1.0, up = 1.4, size = 0.05 })
 		say("snap", s, 1)
 		say("chirp", s, 1)
+		toast("An egg cracks open in the nest. You have a new sibling.")
 		log_event("One of the eggs hatched. You have another sibling.")
 	if F.stage == 3 and not F.get("chicks", 0) and F.get("clutch", 0) and time > F.get("hatch_t", 0.0):
 		F.chicks = F.clutch

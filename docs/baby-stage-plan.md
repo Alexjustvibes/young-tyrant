@@ -49,20 +49,15 @@ The other option is Pectinodon, a small raptor-like hunter. It is already in the
 
 ## The first choice
 
-You have had time to learn the controls. Your mother is away. The thief steps into the nest and starts on the eggs. The world slows down.
+You have had time to learn the controls. Your mother is away. The thief steps into the nest and starts on the eggs. The world slows down. Outcomes below are Alexis's, 2026-12-25, except where marked.
 
-- **Attack**
-- **Run**
-- **Let the timer run out:** you freeze, and that counts as a choice **(proposal)**
-
-What you did before the scene changes how it goes, so there is no dice roll **(proposal)**:
-
-| Choice | What came before | What happens | What comes back later |
-|---|---|---|---|
-| Attack | You played with your sibling | It joins in. Together you drive the thief off. No eggs lost | That sibling sticks by you. The thief is wary of you |
-| Attack | You ignored your sibling | You fight alone. It drops the egg, but cuts your snout | A scar you can see for the rest of your life |
-| Run | Either | You hide and hear it happen. An egg is gone | One less sibling. The thief comes back, bolder |
-| Freeze | Either | Your sibling steps in instead of you, and is hurt | It limps, falls behind, and may need you later |
+| Choice | What happens | What comes back later |
+|---|---|---|
+| Fight | You bite it and it injures you. Your siblings attack too and are knocked off. It gets away. It drops the egg, which survives **(proposal: Alexis did not say)** | The scar **(proposal)** |
+| Run | It gets away with an egg | It comes back the next night |
+| Call for mother | She comes and kills it, but only after it has picked up an egg, and the egg is smashed in the fight | It never comes back |
+| Freeze (the timer runs out) | Your sibling steps in for you and is hurt **(proposal)** | It limps, and may need you later **(proposal)** |
+| You were not there | No scene, no choice and no words. When you return there are only clues: one egg gone, the egg beside it broken with its membrane spilled, and footprints leading off into the plants | One less sibling |
 
 **The delayed payoff (proposal):** the eggs you saved hatch later in the baby stage. A new sibling, or an empty space in the nest, is the first proof that the choice mattered.
 
@@ -87,7 +82,7 @@ From the `young-rex` prototype: the first meal, the first hunt, the river crossi
 | Unhatched eggs | Always three. For now one hatches on the second day | A way to steal or save them |
 | Herds | Placed in view of the nest, still the old simple models | Fine at a distance |
 | Cutscenes | The opening (`godot/scripts/opening.gd`) | The same for the thief scene |
-| Slow-motion choices | None in the Godot version | Slow-down, choice buttons, timer bar, controller support |
+| Slow-motion choices | A rough one, with the egg thief (`godot/scripts/thief.gd`) | Alexis's verdict on whether it is tense |
 | Saving | Only settings are saved | Needed once the baby stage is longer than one sitting |
 
 ## Timeline
@@ -153,3 +148,25 @@ Next round, same day, after Alexis's notes (the bird-like jerks and the last gre
 - **First chick**: its whole face, straight on and close, is there as you look down from the sky (`MEET` and `PINS`).
 - **Egg**: three breaks, each a blow, cracks running out, then pieces dropping, and then you break out. Few crumbs.
 - **Goo** (`godot/scripts/goo.gd`, `goo.json`): clear and heavy like egg white. Ropes pour from the top edge of a hole, thin, part, draw back into a drop and fall. Every strand hangs from an edge.
+
+## The rough choice
+
+In the game since 2026-12-24 and reworked on 2026-12-25 after Alexis played it: `godot/scripts/thief.gd`. A Pectinodon, scaled up to about 4 m, stands in for the thief. Its walk and the outcomes are rough on purpose.
+
+- **When:** about 75 seconds after you leave the nest, in daylight, while your mother is hunting. If you are more than 7 m from the nest it happens without you, but never while you are looking at the nest. To go straight to the choice, type `thief` as the world seed on the title screen.
+- **The choice:** as its jaws reach the egg the world slows to 7% of its speed for six seconds. Run is Shift or L2, Fight is click or R2, Call mother is V or Triangle: the same buttons as in play.
+- **The next night:** after you run, your mother goes hunting deep in the night and it comes again (`BACK_AT`). If you run again it comes the night after, while there are eggs.
+- **The clues:** `Egg.smashed()` in `hatch.gd` is the broken egg; `show_wrecks()` in `view.gd` draws it and the tracks, which stay.
+- **To tune the tension:** `LIMIT` (seconds to choose), `SLOW` (how slow) and `WAITS`, at the top of the file.
+- **Checks:** `godot/tests/thief_check.gd` (what a player might try) and `godot/tests/thief_shots.gd` (pictures and film).
+
+## Pacing of a baby's day
+
+From Alexis's notes after playing, 2026-12-25. Everything is in `godot/scripts/sim.gd`.
+
+- **Other dinosaurs** start and stay much farther from the nest: `KEEP_OFF`, 150 m and more for the big ones. The herds in the opening graze 125 to 190 m off (`GRAZE` in `opening.gd`).
+- **Pectinodons** slip away from you by day unless you come within 8 m or are badly hurt. Trouble comes every 3 to 6 minutes by day, not every 30 to 60 seconds, and never close to the nest.
+- **Your mother** hunts for real (`hunt()`): she picks an animal, stalks it, runs it down, eats a little and carries the rest home, about two and a half minutes in all. Then she stays a while and goes again.
+- **Calling her** (V or Triangle) works within 140 m (`EARSHOT`). In range she drops what she is doing, comes and fights. Out of range nobody comes.
+- **The opening** can be skipped from its first second once it has been seen; the game remembers that between sessions.
+- **Checks:** `godot/tests/baby_days.gd` measures two days in numbers; `godot/tests/restart_check.gd` covers the title view, skipping and distances.

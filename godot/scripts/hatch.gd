@@ -466,3 +466,91 @@ static func lay(piece: Dictionary, spot: Vector3, rng: RandomNumberGenerator) ->
 		mid += w
 	mid /= piece.pts.size()
 	return Transform3D(turn, Vector3(spot.x - mid.x, spot.y - low - .002, spot.z - mid.z))
+
+## An egg that has been broken open and spilled: the bottom of the shell tipped over, the rest of it in bits in front, a
+## torn sheet of membrane hanging out and a pool of what was inside. at: metres; way: the direction it spilled; ground: its height at x, z.
+static func smashed(r: float, seed: int, at: Vector2, way: float, ground: Callable) -> Node3D:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed
+	var g := Node3D.new()
+	var f := Vector3(cos(way), 0, sin(way))
+	var side := f.cross(Vector3.UP).normalized()
+	var tip := Basis(side, -1.12)   # its broken top leans the way it spilled
+	if (tip * Vector3.UP).dot(f) < 0: tip = Basis(side, 1.12)
+	var list := shell_pieces(r, 15, seed)
+	var base := Vector3(at.x, ground.call(at.x, at.y), at.y)
+	var cup := Transform3D(tip, base + Vector3(0, stands(tip, r) - .01, 0))
+	for p in list:
+		var q := MeshInstance3D.new()
+		q.mesh = p.mesh
+		q.set_instance_shader_parameter("seed", 4.0)
+		g.add_child(q)
+		if (p.dir as Vector3).y < .22: q.transform = cup
+		else:
+			var u := f.rotated(Vector3.UP, rng.randf_range(-.95, .95)) * rng.randf_range(1.5, 3.1) * r
+			var c := base + u
+			q.transform = lay(p, Vector3(c.x, ground.call(c.x, c.z) + .012, c.z), rng)
+	# the pool: two flat, rounded puddles that follow the ground, thick in the middle and thin at the edge
+	var nz := FastNoiseLite.new()
+	nz.seed = seed
+	nz.frequency = .9
+	for k in 2:
+		var mid: Vector3 = base + f * r * [1.75, 2.75][k] + side * r * [.1, -.55][k]
+		var wide: float = r * [1.75, .85][k]
+		var st := SurfaceTool.new()
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var rim := func(a: float) -> float: return wide * (1.0 + .55 * nz.get_noise_2d(cos(a) * 1.3 + k * 7, sin(a) * 1.3))
+		var on := func(i: int, j: int) -> void:
+			var a := TAU * i / 40.0
+			var s := j / 8.0
+			var d: float = rim.call(a) * s
+			var x: float = mid.x + cos(a) * d
+			var z: float = mid.z + sin(a) * d
+			var dome := sqrt(maxf(0.0, 1.0 - pow(s, 4.0)))
+			st.set_color(Color(1, 1, 1, clampf((1.0 - s) * 9.0, 0, 1)))
+			st.set_normal(Vector3(cos(a) * pow(s, 3.0) * 1.1, 1, sin(a) * pow(s, 3.0) * 1.1).normalized())
+			st.add_vertex(Vector3(x, float(ground.call(x, z)) + .010 + .026 * dome, z))
+		for j in 8:
+			for i in 40:
+				for q: Array in [[i, j], [i + 1, j + 1], [i, j + 1], [i, j], [i + 1, j], [i + 1, j + 1]]: on.call(q[0], q[1])
+		var pool := MeshInstance3D.new()
+		pool.mesh = st.commit()
+		pool.material_override = _spill(Color(.60, .30, .05, .72))
+		pool.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		g.add_child(pool)
+	# the membrane: from inside the shell, over its broken edge and out across the pool
+	var cloth := SurfaceTool.new()
+	cloth.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var pt := func(i: int, j: int) -> Vector3:
+		var s := j / 14.0
+		var x := (i / 10.0 - .5) * (1.1 + .5 * sin(s * 5.0 + seed)) * r * (1.0 + .4 * nz.get_noise_2d(i * .9, s * 6))
+		var d := lerpf(-.1, 2.35, s) * r
+		var c := base + f * d + side * x
+		var h: float = ground.call(c.x, c.z)
+		var up := lerpf(.75, .0, smoothstep(.0, .62, s)) * r + .016 + absf(nz.get_noise_2d(i * 1.7 + 30, j * 1.4)) * .055 * (1.0 - .6 * s)
+		return Vector3(c.x, h + up, c.z)
+	for j in 14:
+		for i in 10:
+			for q: Array in [[i, j], [i + 1, j], [i + 1, j + 1], [i, j], [i + 1, j + 1], [i, j + 1]]:
+				var ragged := clampf(minf(minf(q[0], 10 - q[0]) * 1.6, (14 - q[1]) * 1.2), 0, 1)
+				cloth.set_color(Color(1, 1, 1, ragged))
+				cloth.set_uv(Vector2(q[0] / 10.0, q[1] / 14.0))
+				cloth.add_vertex(pt.call(q[0], q[1]))
+	cloth.index()
+	cloth.generate_normals()
+	var skin := MeshInstance3D.new()
+	skin.mesh = cloth.commit()
+	skin.material_override = _spill(Color(.74, .42, .28, .80))
+	skin.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	g.add_child(skin)
+	return g
+
+static func _spill(c: Color) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = c
+	m.vertex_color_use_as_albedo = true
+	m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	m.roughness = .20
+	m.metallic_specular = .22
+	return m

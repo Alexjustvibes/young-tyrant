@@ -22,3 +22,4 @@ func rumble(_strong: float, _weak: float, _ms: int) -> void: pass
 func cue(_e: Object, _vol: float) -> void: pass
 func key_name(action: String) -> String: return action
 func goal_progress(_id: String, _label: String, _n: int, _need: int, _done: bool) -> void: pass
+func dawn(_day_num: int) -> void: pass

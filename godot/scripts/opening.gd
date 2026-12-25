@@ -12,6 +12,7 @@ const FREE := 17.4                     # from here you can look about a little
 const LEAVE := 64.4                    # the scene is over; the nest is yours to leave
 const BELOW := .49                     # metres
 const HERD := 13                       # animals grazing in the distance
+const GRAZE := 500                     # and how far off the nearest of them may be: 125 m
 # where the head points: time, turn, up, tilt, steps back, eye height (m), width of view
 const HEAD: Array = [
 	[0.0, .05, .30, .0, .0, .36, 75.0], [2.6, .06, .20, .0, .0, .36, 75.0], [4.6, .04, .10, .0, .0, .36, 75.0], [5.7, -.02, .02, .0, .0, .36, 75.0], [8.0, -.02, .0, .0, .0, .36, 75.0], [9.2, .03, -.08, .0, .0, .36, 75.0], [11.7, .03, -.06, .0, .0, .36, 75.0],
@@ -38,7 +39,7 @@ const AT_YOU: Array = [[0.0, .0], [24.0, .0], [28.0, 1.0], [32.4, 1.0], [33.8, .
 # and whom she faces then: 0 you, 1 the two little ones. Their begging draws her eyes down to them; she tilts her head at them once, and goes
 const AT_THEM: Array = [[0.0, .0], [40.3, .0], [42.1, 1.0], [90.0, 1.0]]
 const DOWN := Vector2(1.90, -1.08)      # turn (PI: at you) and pitch of that look
-const BEND: Array = [[0.0, .0], [32.3, .0], [34.6, .87], [35.8, .908], [37.4, .895], [39.9, .30], [45.6, .25], [48.1, .0], [90.0, .0]]   # how far down she reaches
+const BEND: Array = [[0.0, .0], [32.3, .0], [34.6, .85], [35.8, .888], [37.4, .875], [39.9, .30], [45.6, .25], [48.1, .0], [90.0, .0]]   # how far down she reaches
 const SNIFFS: Array = [35.3, 35.9, 36.4, 37.1]
 # The chicks. Close to you they are placed by where the head is: time, turn, distance, facing (0: away from you, PI: at you).
 # For the begging, by where they stand: time, ahead, to the right, facing, and 1 to go there at an even pace.
@@ -457,6 +458,8 @@ func _push() -> void:
 func hand_over() -> void:
 	handing = 0.0
 	sim.mode = "play"
+	main.saw_opening()
+	sim.F.out_t = sim.time               # the egg thief comes a while after this: see Thief.due
 	var h := glide(HEAD, T)
 	sim.p.yaw = yaw + h[1] + turned().x
 	sim.p.pitch = h[2] + turned().y
@@ -467,7 +470,7 @@ func hand_over() -> void:
 	for d: float in [260.0, 200.0, 140.0, 80.0]:
 		var q := Vector2(mom.x, mom.y) + Vector2(cos(mom.dir), sin(mom.dir)) * d
 		if sim.biome_at(q.x, q.y).walk and not sim.in_water(q.x, q.y):
-			mom.job = "fetch"; mom.fpt = q; mom.job_t = 0; mom.fed_t = sim.time + 95; mom.begged = false
+			sim.off_to_hunt(mom, q)
 			break
 	main.hud.set_play_visible(true)
 	sim.later.append([3.0, func() -> void: main.hud.toast("Your goals are on the map. Press %s." % main.key_name("map"))])
@@ -585,7 +588,7 @@ func before(dt: float) -> void:
 
 func _skipping() -> void:
 	var held: bool = main.holding()
-	if T < OUT + 1.5 or T > LEAVE - 3:
+	if (T < OUT + 1.5 and not main.seen_opening) or T > LEAVE - 3:   # once you have seen it, from the first second
 		skip = 0.0
 		was_held = held
 	elif held and not was_held: skip += step
@@ -596,7 +599,12 @@ func _skipping() -> void:
 	if skipping >= 0:
 		var was := skipping
 		skipping += step
-		if was < .4 and skipping >= .4: skip_on()
+		if was < .4 and skipping >= .4:
+			if pushes < PUSH.size() or T < OUT:   # still in the egg
+				pushes = PUSH.size()
+				T = OUT
+				_push()
+			skip_on()
 		veil.color.a = smoothstep(0.0, .35, skipping) * (1.0 - smoothstep(.55, 1.1, skipping))
 		if skipping > 1.1: skipping = -1.0
 
@@ -629,15 +637,15 @@ var _fov := 75.0
 func _words() -> void:
 	var key: String = "✕" if main.pad_on else "E"
 	var show := false
-	if sim.mode == "hatch" and pushes < PUSH.size():
+	if skip > .12 and skipping < 0:
+		show = true
+		card.text = "Hold  %s  to skip" % key
+	elif sim.mode == "hatch" and pushes < PUSH.size():
 		show = T >= WAIT[pushes] - .5
-		if show: card.text = "Press  %s  %s" % [key, ["to push", "to push again", "to push harder", "to break out"][pushes]]
+		if show: card.text = "Press  %s  %s" % [key, ["to push", "to push again", "to push harder", "to break out"][pushes]] + ("\nHold to skip" if main.seen_opening and pushes == 0 else "")
 	elif T >= LEAVE - .3:
 		show = true
 		card.text = "Press  %s  to leave the nest" % key
-	elif skip > .12 and skipping < 0:
-		show = true
-		card.text = "Hold  %s  to skip" % key
 	card.modulate.a = move_toward(card.modulate.a, 1.0 if show else 0.0, maxf(step, .001) * 3.0)
 
 # ---------------- where it all happens ----------------
@@ -771,11 +779,11 @@ static func _water_near(w: WorldGen.World, q: Vector2) -> bool:
 const WIDE: Array = [0.0, -.12, .12, -.25, .25, -.4, .4, -.56, .56, -.72, .72]
 
 ## Open places between 70 and 150 m off, this way, that you could see an animal standing in.
-static func in_sight(w: WorldGen.World, hg: PackedFloat32Array, from: Vector2, a: float, gap := 25, wide: Array = WIDE, stride := 10) -> Array[Vector2]:
+static func in_sight(w: WorldGen.World, hg: PackedFloat32Array, from: Vector2, a: float, gap := 25, wide: Array = WIDE, stride := 10, nearest := GRAZE) -> Array[Vector2]:
 	var res: Array[Vector2] = []
 	var eye := View.lift(hg, from.x, from.y) + .9
 	var W := WorldGen.W
-	for d in range(290, 610, gap):
+	for d in range(nearest, nearest + 270, gap):
 		for turn_by: float in wide:
 			var u := Vector2(cos(a + turn_by), sin(a + turn_by))
 			var q := from + u * d

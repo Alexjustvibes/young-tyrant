@@ -74,6 +74,7 @@ def bust(c, eye, side_eye=None, jaw=0):
     c[:, 2] -= .055 * smooth(4.72, 5.05, x) * np.exp(-((z - 3.36) / .16) ** 2)                 # a straight lip across the front
     c[:, 2] += .040 * np.exp(-((x - 4.60) / .26) ** 2 - ((z - 3.33) / .15) ** 2) * (1 - jaw)          # nor hanging at the sides
     c[:, 0] -= .125 * smooth(4.35, 5.0, x) * jaw                                               # the chin stands back, so the upper front teeth hang before it
+    c[:, 0] += .055 * smooth(3.45, 4.30, x) * jaw                                              # the whole front of the jaw a touch forward, in one piece: its shape and angle kept
     c[:, 2] -= 1.0 * np.maximum(3.34 - z, 0) * smooth(3.65, 4.25, x)                          # the chin
     # the brow slants down to the nose: a glare. Its inner half comes down over the eye's corner, its outer end stays high
     brow = smooth(.05, .20, z - eye[2]) * smooth(.62, .42, z - eye[2]) * smooth(-.35, -.10, x - eye[0]) * smooth(.12, .26, ay)
