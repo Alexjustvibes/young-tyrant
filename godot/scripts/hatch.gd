@@ -15,10 +15,14 @@ var gone := false
 var beat := 0.0
 var glow := 0.0
 var mat: ShaderMaterial
+var ooze := Vector3(-1, -1, -1)   # seconds the torn membrane has been seeping, for each push
 var broken := 0.0        # how far the breaks have run, 0 to 1
 var beams: Array[MeshInstance3D] = []
 var jolt := 0.0          # how hard the shell is being shaken just now, 0 to 1, for the camera
 static var bits: Array = []   # [push, x, y, moment, size, chunk]: where shell comes away, in order
+const Goo := preload("res://scripts/goo.gd")
+var goo: Goo
+var _heard := 0.0
 var _bit := 0
 var _loose: Array[Dictionary] = []
 var _shards: MultiMeshInstance3D
@@ -32,6 +36,13 @@ var _play: Callable
 # where each push lets the light in: right, up and size, as laid out in build_egg_textures.py
 const BREAKS := [ Vector3(0.65, 0.39, 0.150), Vector3(-0.59, -0.23, 0.190), Vector3(0.63, -0.46, 0.110) ]
 const PUSHES := 4        # one for each break, and one to burst out
+
+# What hangs in front of you from the shell overhead: which push, seconds after it, ahead, to the right, how high its end
+# comes, how thick (metres), seconds before it drips. Some almost touch your eye, some hang right back by the shell.
+const STRINGS := [
+	[1, 1.5, .150, .062, -.030, .0050, 3.0], [1, 2.2, .095, -.070, .034, .0036, 4.0],
+	[2, 1.4, .165, -.040, -.070, .0058, 3.4], [2, 2.0, .060, .050, .016, .0021, 3.0], [2, 2.7, .120, .098, .050, .0042, 4.6],
+	[3, 1.3, .110, -.105, -.012, .0044, 3.2], [3, 1.9, .048, -.026, .022, .0016, 3.6]]
 
 const BEAM := "shader_type spatial;
 render_mode unshaded, blend_add, cull_disabled, depth_draw_never, fog_disabled, shadows_disabled;
@@ -59,6 +70,8 @@ func _init(at: Vector3, yaw: float, eye_h: float, play: Callable) -> void:
 	mat.shader = load("res://assets/egg/inside.gdshader")
 	mat.set_shader_parameter("inside", load("res://assets/egg/inside.png"))
 	mat.set_shader_parameter("breaks", load("res://assets/egg/breaks.png"))
+	mat.set_shader_parameter("depths", load("res://assets/egg/depths.png"))
+	mat.set_shader_parameter("goo", load("res://assets/egg/goo.png"))
 	var ball := SphereMesh.new()
 	ball.radius = _r
 	ball.height = _r * 2
@@ -70,6 +83,13 @@ func _init(at: Vector3, yaw: float, eye_h: float, play: Callable) -> void:
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	group.add_child(mi)
+	goo = Goo.new(group)
+	var made: Dictionary = (load("res://assets/egg/goo.json") as JSON).data
+	for k: Array in made.pours: goo.pour(k[0], k[1], _inside(k[2], k[3]), _inside(k[4], k[5]), k[6] * _r, k[7], Vector2(k[4], k[5]), k[6] * 1.6)
+	for k: Array in made.webs: goo.across(k[0], k[1], _inside(k[2], k[3]), _inside(k[4], k[5]), _inside(k[6], k[7]), k[8] * _r, k[9], Vector2(k[6], k[7]), k[8] * 1.8)
+	for k: Array in STRINGS:
+		var top := TALL * sqrt(maxf(.0001, _r * _r - k[2] * k[2] - k[3] * k[3])) * .985     # where the shell is above it
+		goo.hang(k[0], k[1], Vector3(k[2], top, k[3]), top - k[4], k[5], k[6], .8 * (1.0 - smoothstep(.04, .10, k[2])))
 	pieces = Node3D.new()
 	if bits.is_empty(): bits = (load("res://assets/egg/breaks.json") as JSON).data
 	_rng.seed = 5
@@ -77,6 +97,10 @@ func _init(at: Vector3, yaw: float, eye_h: float, play: Callable) -> void:
 	var card := QuadMesh.new()
 	card.size = Vector2.ONE
 	_dust = _cloud(card, DUST, 120)
+
+func _inside(x: float, y: float, k := .97) -> Vector3:
+	var d := _ahead(x, y)
+	return Vector3(d.x, d.y * TALL, d.z) * _r * k
 
 func _cloud(mesh: Mesh, code: String, most: int) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
@@ -147,18 +171,19 @@ func _give(b: Array) -> void:
 	var from := Vector3(d.x, d.y * TALL, d.z) * _r * .94
 	var chunk: bool = b[5] > 0
 	var big: float = b[4]
-	for i in (13 if chunk else 3):
+	for i in (4 if chunk else 1):
 		var away := Vector3(_rng.randfn(), _rng.randfn(), _rng.randfn()) * .5
-		var s := _r * (big * _rng.randf_range(.45, 1.0) if chunk and i < 3 else _rng.randf_range(.018, .055 if chunk else .034))
+		var s := _r * (big * _rng.randf_range(.45, 1.0) if chunk and i < 1 else _rng.randf_range(.018, .055 if chunk else .034))
 		var speed := _rng.randf_range(.25, .9) if chunk else _rng.randf_range(.08, .35)
 		_loose.append({ dust = false, p = from + away * _r * big * (1.0 if chunk else .4), v = (-d * .55 + away * .8 + Vector3.UP * .35) * speed * _r * 5.0,
 			b = Basis(Quaternion.from_euler(Vector3(_rng.randf(), _rng.randf(), _rng.randf()) * TAU)), axis = (away + Vector3(.01, 0, 0)).normalized(), spin = _rng.randf_range(3, 13), s = s, t = 0.0, life = 1.5, tone = _rng.randf_range(.7, 1.15) })
-	for i in (7 if chunk else 1):
+	for i in (2 if chunk else 0):
 		var away := Vector3(_rng.randfn(), _rng.randfn(), _rng.randfn()) * .5
 		_loose.append({ dust = true, p = from * .97 + away * _r * big, v = (-d * .5 + away * .7) * _r * _rng.randf_range(.3, 1.1), s = _r * (_rng.randf_range(.16, .34) if chunk else .09), t = 0.0, life = _rng.randf_range(.7, 1.5) if chunk else .6, tone = .20 if chunk else .16 })
 	if chunk:
 		jolt = maxf(jolt, minf(1.0, .35 + big * 4))
-		_play.call("snap" if b[3] * 3 - floorf(b[3] * 3) < .05 else "click", clampf(d.z, -1, 1) * .7, .45 + big * 2.5)
+		if t - _heard > .08: _play.call("snap" if b[3] * 3 - floorf(b[3] * 3) < .05 else "click", clampf(d.z, -1, 1) * .7, .45 + big * 2.5)
+		_heard = t
 
 func _fly_bits(dt: float) -> void:
 	jolt = maxf(0, jolt - dt * 4.5)
@@ -191,7 +216,6 @@ func _fly_bits(dt: float) -> void:
 ## still breaking from the last push: the next must wait, so that each break is seen whole
 func busy() -> bool: return n > 0 and n < PUSHES and broken < n / 3.0 - .05
 
-## chips(world_position) throws a few flakes. Returns true when you are out.
 func push(chips: Callable) -> bool:
 	if n >= PUSHES: return false
 	n += 1
@@ -228,6 +252,11 @@ func step(dt: float) -> void:
 	mat.set_shader_parameter("hole_count", 3)
 	mat.set_shader_parameter("glow", glow)
 	mat.set_shader_parameter("open", broken)
+	for i in 3: if broken > i / 3.0 + .0001: ooze[i] = maxf(0.0, ooze[i]) + dt
+	mat.set_shader_parameter("ooze", ooze)
+	if n < PUSHES:
+		goo.step(minf(dt, .05), ooze, t, jolt, .55 + .45 * broken)
+		mat.set_shader_parameter("splash", goo.splash)
 	var done := true
 	for f in fly:
 		f.t += dt

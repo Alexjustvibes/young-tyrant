@@ -81,12 +81,12 @@ From the `young-rex` prototype: the first meal, the first hunt, the river crossi
 
 | Piece | Now | Needed |
 |---|---|---|
-| Hatching | You push out of the egg from inside | Join it to the cutscene without a break |
-| Mother | Hunts, brings food, defends, carries you | A scripted entrance and a nuzzle movement |
-| Siblings | One to three, at random | A fixed cast, so the story can count on them |
-| Unhatched eggs | None or one, at random | A fixed number that can be stolen or saved |
-| Herds | In the world, still the old simple models | Placed in view for shot 9. Fine at a distance |
-| Cutscenes | None in the Godot version | A small system for timed shots |
+| Hatching | You push out of the egg and the cutscene follows without a break | - |
+| Mother | Comes in, nuzzles you and leaves to hunt; then hunts, brings food, defends, carries you | - |
+| Siblings | Always two at the start | - |
+| Unhatched eggs | Always three. For now one hatches on the second day | A way to steal or save them |
+| Herds | Placed in view of the nest, still the old simple models | Fine at a distance |
+| Cutscenes | The opening (`godot/scripts/opening.gd`) | The same for the thief scene |
 | Slow-motion choices | None in the Godot version | Slow-down, choice buttons, timer bar, controller support |
 | Saving | Only settings are saved | Needed once the baby stage is longer than one sitting |
 
@@ -112,7 +112,7 @@ Then plan the next baby scene the same way.
 
 1. Thief: Anzu or Pectinodon?
 2. Cutscenes: first person all the way through, or some outside shots?
-3. How many siblings and eggs? Suggested: two siblings and three eggs.
+3. How many siblings and eggs? The game now uses the suggested two siblings and three eggs, as in the storyboard.
 
 ## Storyboards
 
@@ -127,3 +127,29 @@ Second pass on the opening, 2026-12-22, from Alexis's notes (`opening_rough_v2.m
 Eggs, third pass (2026-12-22): amber membrane with branching vessels, star-shaped breaks and speckled shells, after Alexis's references. Video: `storyboards/opening/opening_rough_v3.mp4`. The nest itself is still the old model.
 
 Nest (2026-12-22): rebuilt after Alexis's references as an earth mound with a leaf bed, twigs and dried fronds. Animals now stand on the nest's own surface; `godot/tests/nest_clip.gd` measures clipping through the whole cutscene. Video: `storyboards/opening/opening_rough_v4.mp4`. Alexis has more egg notes coming as a drawover.
+
+The opening is in the game (2026-12-24): `godot/scripts/opening.gd` holds the acting and the timing. You push out of the egg yourself, can turn your head a little, can hold the button to skip once you are out, and leave the nest with ✕ or E. The game picks the nest's place in every new world: open ground with a view, water near, herds in sight, branches at the edges of the first look at the sky, and not next to the raptor den. `godot/tests/story_opening.gd` plays it and saves pictures, `opening_check.gd` tries pausing, skipping and restarting, and `nest_clip.gd` still measures clipping.
+
+Notes on the opening from Alexis, 2026-12-24: a turn of the rex's head is now shared from chest to skull and each feather hangs from its root, so the neck no longer stretches; the herds graze 70 to 150 m off and scattered; the mother's muzzle pushes the broken shell aside (`godot/tests/snout_clip.gd` measures it); the last look round is about twice as fast. Still to do: the sound, which Alexis finds weird.
+
+Notes on the rex herself, 2026-12-24: the line round the face became a dark brown stripe that swallows the eye and fades to a point on the jaw; the throat melts into the jaw; the feet and shins take the back's dark brown. She has proper eyelids and a clear, faintly misty third eyelid that blinks from the front corner and is out of sight otherwise (`eyelids()` in `blender/scripts/export_rex_game.py`, `blink()` in `godot/scripts/rex.gd`). `blender/scripts/repaint_rex.py` repaints a finished model.
+
+Then, same day: the upper lid follows the foot of her brow, whose bone is unchanged, and the face below fills out to meet the lower lid; nostrils are teardrops. The egg's membrane has vessels at four depths, softer and fainter the further back (`inside.png`, `depths.png`). When it breaks it seeps clear goo (`goo.png`, drawn in `inside.gdshader`): it wells up on the broken edges, runs down in fine trails and strings across the holes. A few strands let themselves down in front of the camera at different depths and lengths (`STRINGS` in `godot/scripts/hatch.gd`).
+
+Forward-facing eyes and new feet, 2026-12-24, after Alexis's references:
+
+- **Face** (`blender/scripts/rex_face.py`, used by the exporter for all three ages): the eyes face forward, with a narrower snout and wider cheeks; the nostrils are real hollows; the teeth curve out of gum ridges and are stained in the adult, only faintly in the youngster, not at all in the chick.
+- **Feet** (`blender/scripts/build_rex_feet.py`): three thick, spread, weight-bearing toes with curved claws and a raised dewclaw. Every toe has its own two bones, so it spreads under weight and gathers in the air. Run it before `build_rex_anims.py`, which uses those bones. It prints how wide any gap in the skin is.
+- **Movement**: the walk was reworked with weight and rolling feet. It is our own; the reference walk is copyrighted, so nothing was traced from it, least of all the head.
+
+Next round, same day, after Alexis's notes (the bird-like jerks and the last great cracks were tried and dropped):
+
+- **Babies** (`blender/scripts/rework_rex_baby.py`): reshaped from the grown rex, less cartoonish: slimmer body, longer legs, boxy snout, brow, amber eyes set wide and high and a touch cross-eyed (`cross` in `godot/scripts/rex.gd`). Order for a rebuild: rework_rex_baby, build_rex_feet, build_rex_anims, export_rex_game.
+- **Legs**: a half-way bone at the ankle (`hock_l/r`) keeps the leg round when it folds, and the foot's skin moves with exactly the same weights as the shin, so no line shows.
+- **Mouths** (`mouth()`, `lip()` in `blender/scripts/rex_face.py`): the lips hang over the gums like a shelf and the teeth come out from under them. The babies' stay small and hidden.
+- **The mother's head** (`bust()` in `rex_face.py`), after Alexis's front view: narrow for its depth, a boxy snout with a straight lip, a deep chin set back behind an even row of stained teeth, a flat forehead, and bare brows that slant down to the nose in a glare. Her eyes and lids face dead ahead (`turn`, `lids`; `look` and `cross` in `rex.gd` must agree with them). The youngster still has the older head shape.
+- **Heads**: smooth, never jerky, no glancing from side to side. Chicks and mother face the player straight on (`face()` in `godot/scripts/opening.gd`), except when sniffing, nuzzling, or when the chicks beg up at her. In play, family turns to you too (`drive()` in `rex.gd`).
+- **The begging**: she comes up from the nuzzle and meets your eyes; the babies' begging draws her face down to them (`AT_THEM`, `DOWN`), she tilts her head at them once, only slightly (`MUM_HEAD`), and then she leaves.
+- **First chick**: its whole face, straight on and close, is there as you look down from the sky (`MEET` and `PINS`).
+- **Egg**: three breaks, each a blow, cracks running out, then pieces dropping, and then you break out. Few crumbs.
+- **Goo** (`godot/scripts/goo.gd`, `goo.json`): clear and heavy like egg white. Ropes pour from the top edge of a hole, thin, part, draw back into a drop and fall. Every strand hangs from an edge.

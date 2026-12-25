@@ -90,6 +90,7 @@ var croc_warn: Ent = null
 var look_e: Ent = null
 var print_at: Array[Dictionary] = []
 var held_k := 0.0
+var scene: Dictionary = {}    # where the opening is played: see Opening.plan
 var hatch: Variant = null       # { n } while you are still in the egg
 var chap_end := 0.0
 var die_at := 0.0
@@ -381,10 +382,13 @@ func add_chick() -> Ent:
 func new_life(seed_value: int, world: WorldGen.World = null) -> void:
 	seed = seed_value & WorldGen.MASK
 	w = world if world != null else WorldGen.make(seed)
+	scene = { path = {} }
+	scene = Opening.plan(self)
+	w.L.nest = scene.nest
 	ents = []
 	_index_dirty = true
 	next_id = 1
-	time = DAY * 0.3
+	time = DAY * 0.33
 	chron = []
 	mode = "play"
 	seen = {}
@@ -428,10 +432,10 @@ func new_life(seed_value: int, world: WorldGen.World = null) -> void:
 	reach_map = WorldGen.reachable(w, w.L.nest)
 	build_maps()
 	p = Player.new()
-	p.x = n.x + 2
-	p.y = n.y + 1
-	p.yaw = rng.randf() * 6.28
-	F = { stage = 0, chapter = 0, sibs = 1 + int(rng.randf() * 3), eggs = 1 if chance(0.5) else 0, bond = 0, goals = {}, claw = 0, home = null }
+	p.x = scene.me.x
+	p.y = scene.me.y
+	p.yaw = scene.yaw
+	F = { stage = 0, chapter = 0, sibs = 2, eggs = 3, bond = 0, goals = {}, claw = 0, home = null }
 	_vis_cache = visibility()
 	water_spot = find_spot(n.x, n.y, func(X: int, Y: int) -> bool: return land_t(X, Y) and beside_water_t(X, Y), 40)
 	populate()
@@ -450,7 +454,9 @@ func chapter() -> void:
 const SPOTS := [["bones", "Old bones, bigger than you are. Something was eaten here."], ["ammonite", "A stone coil, smooth and cold. It smells of nothing."], ["skull", "A skull with three horns. It does not move."], ["beetle", "Beetles under rotting wood. They crunch."], ["shoot", "New green shoots, pushing up through ash."], ["feather", "A long feather. It smells of the things that hunt at night."]]
 # open ground, with light on it and room to stand
 func clearing(X: int, Y: int) -> bool:
-	if not land_t(X, Y): return false
+	return land_t(X, Y) and room_at(X, Y)
+## no trunk close enough to be in the way
+func room_at(X: int, Y: int) -> bool:
 	var cx := (X + 0.5) * T
 	var cy := (Y + 0.5) * T
 	var ok := [true]
@@ -620,22 +626,14 @@ func wake() -> void:
 	if not p.asleep: return
 	p.asleep = false
 	time_scale = 1
-## trunks are solid for you. Same numbers as the trees in the view, so what you see is what you bump into
+## trunks and fallen logs are solid for you. The view plants from the same place, so what you see is what you bump into
 func trunks(x: float, y: float, fn: Callable) -> void:
 	var X := floori(x / T)
 	var Y := floori(y / T)
-	var n: Vector2i = w.L.nest
 	for ty in range(Y - 1, Y + 2):
 		for tx in range(X - 1, X + 2):
-			if tx < 0 or ty < 0 or tx >= W or ty >= H or (absi(tx - n.x) <= 1 and absi(ty - n.y) <= 1): continue
-			var b := w.t[ty * W + tx]
-			var h := WorldGen.fhash(tx * 3, ty, seed)
-			var size := 0.0
-			if b == WorldGen.FOREST and h < 0.55: size = 14 + h * 26
-			elif b == WorldGen.FERN and h < 0.04: size = 16
-			elif b == WorldGen.SWAMP and h < 0.15: size = 8 + h * 30
-			elif b == WorldGen.BURNED and h < 0.3: size = 6 + h * 20
-			if size: fn.call((tx + WorldGen.fhash(tx, ty * 3, 11)) * T, (ty + WorldGen.fhash(tx * 7, ty, 13)) * T, size * 0.25 + 1)
+			if tx < 0 or ty < 0 or tx >= W or ty >= H or scene.path.has(Vector2i(tx, ty)): continue
+			Flora.solid(w.t[ty * W + tx], tx, ty, seed, fn)
 func bump() -> void:
 	trunks(p.x, p.y, func(x: float, y: float, r: float) -> void:
 		var d := maxf(0.01, Vector2(p.x - x, p.y - y).length())
@@ -648,9 +646,8 @@ func bump() -> void:
 ## Small animals go round the eggs in the nest, not through them.
 func round_eggs(o: Variant, half: float) -> void:
 	if not F.get("eggs", 0) or stage() != 0: return
-	var n := nest_pos()
 	for i in mini(3, int(F.eggs)):
-		var q := n + Nest.EGGS[i] / View.M
+		var q: Vector2 = scene.eggs[i]
 		var d := Vector2(o.x, o.y) - q
 		var gap := .17 / View.M + half
 		if d.length() < gap:
@@ -3811,17 +3808,18 @@ func tick(dt: float) -> void:
 		if e.sp != "carcass" and dd < 420 and e.moving: sounds(e, dd, dt)
 	director(dt)
 	heat_n = maxf(0, heat_n - dt * 0.12)
-	if F.eggs and F.stage == 0 and time > DAY * 1.05 and dist(p, nest_pos()) < 60:
-		F.eggs = 0
+	if F.eggs and F.stage == 0 and not F.get("late_one", false) and time > DAY * 1.05 and dist(p, nest_pos()) < 60:
+		F.late_one = true
+		F.eggs -= 1
 		F.sibs += 1
 		var s := add_sib(F.sibs - 1)
-		var n := nest_pos()
-		s.x = n.x - 1
-		s.y = n.y + 2
-		ui.burst(n.x, n.y, 0.3, { n = 18, color = "#e6dcc4", spread = 1.0, up = 1.4, size = 0.05 })
+		var at: Vector2 = scene.eggs[F.eggs]
+		s.x = at.x
+		s.y = at.y
+		ui.burst(at.x, at.y, 0.3, { n = 18, color = "#e6dcc4", spread = 1.0, up = 1.4, size = 0.05 })
 		say("snap", s, 1)
 		say("chirp", s, 1)
-		log_event("The last egg hatched. You have another sibling.")
+		log_event("One of the eggs hatched. You have another sibling.")
 	if F.stage == 3 and not F.get("chicks", 0) and F.get("clutch", 0) and time > F.get("hatch_t", 0.0):
 		F.chicks = F.clutch
 		F.clutch = 0

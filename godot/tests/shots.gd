@@ -56,6 +56,7 @@ func _step() -> void:
 				if frame == 100: snap("03_egg")
 				if frame > 100 and frame % 20 == 0: main.hatch_push()
 				if frame == 150: snap("04_egg_cracking")
+				if frame == 160: main.skip_opening()
 			if sim.mode == "play":
 				phase = "out"
 				frame = 0

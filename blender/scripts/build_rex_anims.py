@@ -26,23 +26,33 @@ CLAW = Vector((1.03, .17, -.155))      # from the ball of the foot to the tip of
 AGE, K = 0.0, 1.0                      # 1 hatchling, 0 grown; leg length against the grown rex
 
 
-def fit_young():
-    """Takes bones, claws and leg length from the animal in the open file."""
+DIGITS = {}                            # for each toe: its two joints and the claw, seen from the ball of the foot
+
+
+def fit():
+    """Takes the toes, and from a young animal its bones and leg length too, from the open file."""
     global AGE, K, CLAW
     arm = bpy.data.objects.get(R["RIG"])
-    if arm is None or not arm.get("age"):
+    if arm is None:
         return
-    AGE, tall = arm["age"], HEAD["hips"].z
-    for b in arm.data.bones:
-        HEAD[b.name], END[b.name] = b.head_local.copy(), b.tail_local.copy()
-    K = HEAD["hips"].z / tall
-    c = R["coords"](bpy.data.objects["rex_game_claws"].data)
-    c = c[(c[:, 1] > 0) & (c[:, 2] < .5 * K)]
-    CLAW = Vector(c[c[:, 0].argmax()]) - HEAD["toe_l"]
-    print("DONE young", AGE, "legs x", round(K, 3), "claw", [round(v, 2) for v in CLAW])
+    if arm.get("age"):
+        AGE, tall = arm["age"], HEAD["hips"].z
+        for b in arm.data.bones:
+            HEAD[b.name], END[b.name] = b.head_local.copy(), b.tail_local.copy()
+        K = HEAD["hips"].z / tall
+    toes = [b for b in arm.data.bones if b.name[:3] in ("dig", "tip")]
+    for b in toes + [b for b in arm.data.bones if b.name[:4] == "hock"]:
+        HEAD[b.name], END[b.name], UP[b.name] = b.head_local.copy(), b.tail_local.copy(), b.parent.name
+    if toes:
+        c = R["coords"](bpy.data.objects["rex_game_toeclaws"].data)
+        CLAW = Vector(c[np.where(c[:, 1] > 0, c[:, 0], -9).argmax()]) - HEAD["toe_l"]
+        ball = HEAD["toe_l"]
+        DIGITS["l"] = (HEAD["dig3_l"] - ball, HEAD["tip3_l"] - HEAD["dig3_l"], ball + CLAW - HEAD["tip3_l"])
+        DIGITS["r"] = tuple(Vector((v.x, -v.y, v.z)) for v in DIGITS["l"])
+    print("DONE fit", AGE, "legs x", round(K, 3), "claw", [round(v, 2) for v in CLAW])
 
 
-fit_young()
+fit()
 
 
 def rx(a): return Matrix.Rotation(a, 3, "X")     # + lifts the left side
@@ -66,6 +76,43 @@ def curve(keys, t, loop=True):
             m1, m2 = slope(a, b, c, t0, t1, t2) * h, slope(b, c, d, t1, t2, t3) * h
             return (2 * u ** 3 - 3 * u * u + 1) * b + (u ** 3 - 2 * u * u + u) * m1 + (3 * u * u - 2 * u ** 3) * c + (u ** 3 - u * u) * m2
     return keys[-1][1]
+
+
+def ease(a, b, v):
+    u = min(1, max(0, (v - a) / (b - a)))
+    return u * u * (3 - 2 * u)
+
+
+def bent(toe, limp):
+    """How the two joints of a toe turn. Pressed on the ground they stay flat while the foot peels up off them;
+    limp in the air they hang, the ends most; reaching for the ground they are held up and straight."""
+    pitch = math.atan2(-(toe @ Vector((1, 0, 0))).z, math.hypot(*(toe @ Vector((1, 0, 0))).xy))
+    peel, reach = max(0, pitch) * (1 - limp), min(0, pitch)
+    return .85 * peel + .26 * limp, -.85 * peel + .80 * limp + 1.3 * reach
+
+
+def digits(s, ball, toe, limp=None, press=0.0):
+    side = 1 if s == "l" else -1
+    if limp is None:
+        limp = ease(.10, .55, ((ball + toe @ Vector((CLAW.x, CLAW.y * side, CLAW.z))).z) / K)
+        for _ in range(12):                                      # near the ground they are held up out of its way
+            if (ball + tip_of(s, toe, limp)).z > -.01 * K or limp < .02:
+                break
+            limp *= .75
+    a, b = bent(toe, limp)
+    out = {}
+    for n, k in ((2, -1), (3, 0), (4, 1)):                       # spread under the weight, bunched in the air
+        fan = toe @ rz(side * k * (.075 * (1 - limp) + .075 * press - .15 * limp))
+        late = 1 + .12 * k                                       # not quite all alike
+        out[f"dig{n}_{s}"], out[f"tip{n}_{s}"] = fan @ ry(a * late), fan @ ry(b * late)
+    return out
+
+
+def tip_of(s, toe, limp):
+    """From the ball of the foot to the end of the middle claw, toes bent as they are."""
+    a, b = bent(toe, limp)
+    d, m, e = DIGITS[s]
+    return toe @ d + toe @ ry(a) @ m + toe @ ry(b) @ e
 
 
 class Body:
@@ -101,8 +148,12 @@ class Body:
         return {"thigh_" + s: thigh, "shin_" + s: thigh @ ry(k), "meta_" + s: meta, "toe_" + s: toe}
 
     def pose(self, turn, off, feet, frame=None):
-        for s, (ball, meta, toe) in feet.items():
+        for s, (ball, meta, toe, *slack) in feet.items():
             turn.update(self.leg(s, turn["hips"], off, ball, meta, toe))
+            if DIGITS:
+                turn.update(digits(s, ball, toe, *slack))
+            if "hock_" + s in UP:                                # the skin's own joint turns half as far as the ankle bends
+                turn["hock_" + s] = turn["shin_" + s].to_quaternion().slerp(turn["meta_" + s].to_quaternion(), .5).to_matrix()
         for name, up in UP.items():
             D = turn[name]
             if up:
@@ -135,8 +186,8 @@ def younger(g, frames, speed, lift, wide):
 
 younger(WALK, .80, .92, 1.45, .13)
 younger(RUN, .85, .80, 1.25, .12)
-FOOT = [(0, -.30), (.14, -.12), (.34, .06), (.50, .34), (.62, .80), (.74, 1.02), (.86, .42), (.96, -.24)]   # heel lift
-TOES = [(0, -.10), (.045, 0), (.47, 0), (.62, .36), (.75, .72), (.86, .34), (.95, -.14)]                     # toe curl
+FOOT = [(0, -.28), (.13, -.12), (.33, .05), (.50, .36), (.62, .82), (.75, 1.14), (.86, .62), (.96, -.20)]   # heel lift
+TOES = [(0, -.07), (.045, 0), (.47, 0), (.62, .42), (.74, .84), (.85, .50), (.96, -.12)]                    # toe curl
 
 
 RUN_FOOT = [(0, -.26), (.10, .02), (.22, .30), (.38, .90), (.54, 1.25), (.74, .92), (.89, .08), (.96, -.22)]
@@ -159,6 +210,7 @@ def gait_foot(s, p, g=WALK, foot=FOOT, toes=TOES):
         if q < .2:
             return flat
         return flat + out @ claw - toe(q) @ claw                   # the claws stay put while the foot peels up
+    limp, press = 0.0, ease(0, .07, p) * (1 - ease(.10, .42, p))    # the toes splay as the weight comes down on them
     if p < g["stance"]:
         at = down(p)
     else:
@@ -169,25 +221,33 @@ def gait_foot(s, p, g=WALK, foot=FOOT, toes=TOES):
         e = q * q * (3 - 2 * q)
         up = math.sin(math.pi * q / .84) if q < .42 else .5 + .5 * math.cos(math.pi * (q - .42) / .58)   # quick up, soft landing
         at = Vector((x, y + g["inward"] * side * math.sin(math.pi * q), a.z + (b.z - a.z) * e + g["lift"] * up))
-    return at, rz(OUT * .6 * side) @ ry(curve(foot, p)), toe(p)
+        limp = ease(.04, .40, q) * (1 - ease(.46, .92, q))
+        if DIGITS:                                               # hanging toes must still clear the ground
+            need = (.05 - tip_of(s, toe(p), limp).z / K - at.z / K) / .05
+            at.z += .05 * K * math.log1p(math.exp(min(need, 40))) * math.sin(math.pi * q) ** .6
+    return at, rz(OUT * .6 * side) @ ry(curve(foot, p)), toe(p), limp, press
 
 
 def walk(t):
     """t: 0 to 1, the left foot lands at 0 and the right at .5."""
     w = TAU * t
     drop = TAU * 2 * (t - .085)                              # lowest just after each foot takes the weight
-    off = Vector((.03 * math.sin(drop + .8), .13 * math.sin(w - .55), -.13 - .062 * math.cos(drop) - .014 * math.cos(2 * drop + .5)))
-    yaw, roll = -.075 * math.cos(w - .15), .050 * math.sin(w - .45)
-    nod = .016 * math.sin(drop - .5)
+    low = math.cos(drop) + .30 * math.cos(2 * drop + .5)     # down quickly, up slowly
+    off = Vector((.03 * math.sin(drop + .8), .15 * math.sin(w - .55), -.135 - .074 * low))
+    yaw, roll = -.085 * math.cos(w - .15), .062 * math.sin(w - .45)
+    nod = .020 * math.sin(drop - .5)
     turn = {"hips": rz(yaw) @ rx(roll) @ ry(.012 + nod)}
-    turn["chest"] = rz(-.45 * yaw) @ rx(.5 * roll) @ ry(.015 + .020 * math.sin(drop - 1.0))
-    turn["neck1"] = rz(-.035 * math.cos(w - .8)) @ rx(.25 * roll) @ ry(.02 + .030 * math.sin(drop - 1.5))
-    turn["neck2"] = rz(-.020 * math.cos(w - 1.1)) @ ry(.03 + .034 * math.sin(drop - 1.9))
-    turn["head"] = rz(-.012 * math.cos(w - 1.4)) @ rx(-.012 * math.sin(w - .9)) @ ry(.05 + .022 * math.sin(drop - 2.3))
-    turn["jaw"] = turn["head"] @ ry(.035 + .015 * math.sin(drop - 2.8))
+    turn["chest"] = rz(-.45 * yaw) @ rx(.5 * roll) @ ry(.015 + .022 * math.sin(drop - 1.0))
+    # the head rides level, as birds carry theirs: the neck gives and takes under it, lets the body come up
+    # to it, then sets it forward again
+    ride, poke = math.cos(drop - .25), math.sin(drop + .5) - .28 * math.sin(2 * drop + 1.0)
+    turn["neck1"] = rz(-.030 * math.cos(w - .8)) @ rx(.20 * roll) @ ry(.035 - .040 * ride + .050 * poke)
+    turn["neck2"] = rz(-.012 * math.cos(w - 1.1)) @ ry(.045 - .052 * ride - .030 * poke)
+    turn["head"] = ry(.055 + .008 * math.sin(drop - 2.3))
+    turn["jaw"] = turn["head"] @ ry(.030 + .012 * math.sin(drop - 2.8))
     for i in range(6):
         lag = .30 + .42 * i
-        turn[f"tail{i + 1}"] = rz(yaw * .4 * (1 - i / 6) + (.035 + .034 * i) * math.sin(w - lag)) @ rx(roll * (.6 - .1 * i)) \
+        turn[f"tail{i + 1}"] = rz(yaw * .4 * (1 - i / 6) + (.040 + .039 * i) * math.sin(w - lag)) @ rx(roll * (.6 - .1 * i)) \
             @ ry(-.01 * i + (.010 + .007 * i) * math.sin(drop - .6 - .5 * i))
     for s, side in (("l", 1), ("r", -1)):
         turn["arm_" + s] = turn["chest"] @ ry(.05 * side * math.sin(w) + .035 * math.sin(drop - 1.6))
@@ -283,26 +343,29 @@ def stalk(t):
 
 # ---------- idle ----------
 IDLE = dict(frames=168)
-LOOK = [(0, .02), (.10, .02), (.17, .34), (.36, .36), (.45, .03), (.58, -.02), (.66, -.30), (.82, -.32), (.91, .02)]
-TILT = [(0, 0), (.18, 0), (.24, .10), (.33, .10), (.40, 0), (.72, 0), (.80, -.05), (.88, 0)]
+# where the face is turned: straight ahead, only drifting a little, slowly and smoothly
+LOOK = [(.10, .05), (.32, .07), (.58, -.06), (.80, -.03)]
+RAISE = [(.16, -.045), (.38, .02), (.60, -.04), (.86, .01)]
+TILT = [(.22, .05), (.45, 0), (.70, -.045), (.92, 0)]
 SHIFT = [(0, -.55), (.14, .8), (.44, 1), (.60, -.8), (.90, -1)]
 SNIFF = [(0, 0), (.45, 0), (.52, .07), (.60, .06), (.68, 0)]
 
 
 def idle(t):
-    """Seven seconds: three breaths, the weight rolls from one leg to the other, two looks around."""
+    """Seven seconds: three breaths, the weight rolls from one leg to the other, and the head drifts a little with it."""
     w, breath = TAU * t, math.sin(TAU * 3 * t)
     lung = TAU * 3 * t
     lean = curve(SHIFT, t)
     settle = 1 - lean * lean                                 # rises a little while changing legs
-    look, late = curve(LOOK, t), curve(LOOK, t - .018)
+    look, late = curve(LOOK, t), curve(LOOK, t - .03)
+    up = curve(RAISE, t)
     off = Vector((-.05 + .012 * math.sin(lung - .6), .12 * lean, -.10 + .016 * breath + .028 * settle))
     turn = {"hips": rz(.035 * lean) @ rx(.036 * lean) @ ry(.012 - .004 * breath)}
     turn["chest"] = rz(.05 * late) @ rx(.016 * lean) @ ry(.022 - .020 * math.sin(lung - .3))
     sniff = curve(SNIFF, t)
-    turn["neck1"] = rz(.28 * late) @ ry(.04 + sniff - .026 * math.sin(lung - .8))
-    turn["neck2"] = rz(.62 * late) @ ry(.05 + 1.3 * sniff - .022 * math.sin(lung - 1.2))
-    turn["head"] = rz(look) @ rx(curve(TILT, t)) @ ry(.06 + 1.6 * sniff - .012 * math.sin(lung - 1.7))
+    turn["neck1"] = rz(.28 * late) @ ry(.04 + sniff + .5 * up - .026 * math.sin(lung - .8))
+    turn["neck2"] = rz(.62 * late) @ ry(.05 + 1.3 * sniff + .8 * up - .022 * math.sin(lung - 1.2))
+    turn["head"] = rz(look) @ rx(curve(TILT, t)) @ ry(.06 + 1.6 * sniff + up - .012 * math.sin(lung - 1.7))
     turn["jaw"] = turn["head"] @ ry(.035 + .028 * max(0, math.sin(lung - .9)))
     for i in range(6):
         turn[f"tail{i + 1}"] = rz(-.05 * lean * (1 - i / 6) + (.02 + .040 * i) * math.sin(w - .55 * i) + .010 * i * math.sin(2 * w - .8 * i)) \
@@ -506,7 +569,7 @@ def childlike(name, fn, frames):
                 turn["arm_" + s] = turn["arm_" + s] @ ry(-1.5 * a + flap)
                 turn["hand_" + s] = turn["arm_" + s] @ ry(-1.5 * a + .8 * flap)
         elif name == "idle":
-            tilt = curve([(0, 0), (.17, 0), (.23, .26), (.35, .28), (.41, 0), (.70, 0), (.76, -.24), (.84, -.22), (.90, 0)], t)
+            tilt = curve([(.10, 0), (.24, .20), (.36, .17), (.50, 0), (.64, 0), (.76, -.18), (.88, 0)], t)
             for n, k in (("neck2", .3), ("head", 1), ("jaw", 1)):
                 turn[n] = turn[n] @ rx(tilt * k * AGE)        # a curious tilt of the head
             slip = curve([(0, 0), (.50, 0), (.56, 1), (.66, .35), (.74, 0)], t) * AGE   # shifts its weight, tips too far, catches itself
@@ -682,11 +745,16 @@ def check(scene, arm, name, short):
     fn, frames, speed = CLIPS[name]
     ob, coat = scene.objects["rex_game_body"], scene.objects["rex_game_feathers"]
     claws, teeth = scene.objects["rex_game_claws"], scene.objects["rex_game_teeth"]
+    more = [scene.objects[n] for n in ("rex_game_feet", "rex_game_toeclaws") if n in scene.objects]
+    kept, held = np.ones(len(ob.data.vertices), bool), np.ones(len(claws.data.vertices), bool)
+    if more:                                                 # the old feet are still in there, but nobody sees them
+        kept = np.array([d.value == 0 for d in ob.data.attributes["old_foot"].data])
+        held = R["coords"](claws.data)[:, 2] > .5 * K
     jaws = []
     pose, low, high, marks = [], [], [], {"l": [], "r": []}
     for f in range(frames + 1):
         scene.frame_set(f)
-        c = np.concatenate([R["posed"](ob), R["posed"](claws)])
+        c = np.concatenate([R["posed"](ob)[kept], R["posed"](claws)[held]] + [R["posed"](o) for o in more])
         h, j = (arm.pose.bones[n].matrix.to_3x3() @ arm.data.bones[n].matrix_local.to_3x3().inverted() for n in ("head", "jaw"))
         jaws.append((h.inverted() @ j).to_euler().y)
         low.append(R["posed"](teeth)[:, 2].min())

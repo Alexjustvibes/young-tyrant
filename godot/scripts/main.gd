@@ -16,6 +16,7 @@ var sim: Sim
 var view: View
 var hud: Hud
 var sfx: Sfx
+var opening: Opening = null            # while the opening scene plays
 var reduced := false
 var sound_off := false
 var master_vol := 100
@@ -115,6 +116,8 @@ func _to_title() -> void:
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func on_new_life() -> void:
+	if opening: opening.close()
+	opening = null
 	fight_t = -9
 	hit_seen = 0.0
 	atk_seen = 0.0
@@ -226,30 +229,27 @@ func rumble(strong: float, weak: float, ms: int) -> void:
 	if pad_on and pad_dev >= 0: Input.start_joy_vibration(pad_dev, weak, strong, ms / 1000.0)
 
 func _capture() -> void:
-	if not pad_on and sim.mode in ["play", "hatch", "chapter"]: Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	if not pad_on and sim.mode in ["play", "hatch", "scene", "chapter"]: Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 
 # ---------------- chapters, hatching and endings ----------------
 func show_chapter(n: int) -> void:
 	sim.mode = "chapter"
 	sim.chap_end = now + (2.6 if reduced else 4.2)
 	hud.show_chapter(n)
-	if n == 1: view.start_hatch()
+	if n == 1:
+		view.start_hatch()
+		opening = Opening.new()
+		opening.begin(self)
 
 func hatch_push() -> void:
-	if sim.hatch == null or (view.egg and view.egg.busy()): return
-	sim.hatch.n += 1
-	sim.shake = .12
-	sim.punch = .3
-	view.add_trauma(.28)
-	rumble(.3, .5, 110)
-	if view.push_egg():
-		sim.hatch = null
-		sim.mode = "play"
-		sfx.play("chirp", 0, 1)
-		var m := sim.find_tag("mother")
-		if m: sim.later.append([1.0, func() -> void: sfx.play("mother", sim.pan_for(m)[0], .9)])
-		sim.later.append([3.0, func() -> void: hud.toast("Your goals are on the map. Press %s." % key_name("map"))])
-		sim.later.append([11.0, func() -> void: hud.toast("Walk up to something and its buttons appear.")])
+	if opening: opening.press()
+
+func skip_opening() -> void:
+	if opening: opening.finish()
+
+## Is the main button down right now? Holding it skips the opening.
+func holding() -> bool:
+	return Input.is_physical_key_pressed(KEY_E) or Input.is_physical_key_pressed(KEY_SPACE) or (pad_on and pad_down.get("cross", false))
 
 func end_life(kind: String) -> void:
 	if kind == "full":
@@ -270,7 +270,7 @@ func _show_end(full: bool) -> void:
 
 # ---------------- pause ----------------
 func pause() -> void:
-	if not sim.mode in ["play", "hatch"]: return
+	if not sim.mode in ["play", "hatch", "scene"]: return
 	if hud.big_map: toggle_map()
 	paused_from = sim.mode
 	sim.mode = "pause"
@@ -339,10 +339,15 @@ func _process(delta: float) -> void:
 		flash_seen = sim.flash
 	if sim.mode == "dying" and now > sim.die_at: _show_end(false)
 	if sim.mode == "title": sim.p.yaw += dt * .05
+	if opening: opening.before(dt)
 	if sim.mode != "pause" and sim.mode != "chapter": view.step_hatch(dt)
 	view.step_bits(0.0 if sim.mode == "pause" or hud.big_map else dt)
 	if hud.big_map: _map_keys(dt)
-	view.render(now, dt)
+	if not (opening and sim.mode == "pause"):   # a paused scene holds its last picture
+		view.render(now, dt)
+		if opening:
+			opening.after()
+			if opening.done: opening = null
 	sim.shake = maxf(0, sim.shake - dt * 2)
 	sim.roll *= maxf(0, 1 - dt * 8)
 	sim.punch = maxf(0, sim.punch - dt * 5)
@@ -352,9 +357,7 @@ func _process(delta: float) -> void:
 	if hud_t <= 0:
 		hud_t = .1
 		if sim.mode != "title":
-			if sim.hatch != null:
-				var words := ["Push", "Push", "Push harder", "Break out"]
-				prompts = [{ k = "interact", label = words[mini(3, int(sim.hatch.n))], act = hatch_push }]
+			if opening and opening.handing < 0: prompts = []
 			else: prompts = sim.verbs()
 			hud.refresh(prompts, sim.track_at() if prompts.is_empty() else "", pad_on, Input.mouse_mode != Input.MOUSE_MODE_CAPTURED)
 		sfx.ambience(sim.night, sim.raining(), sim.near_water(sim.p.x, sim.p.y, 3), .5 + sin(sim.wind * 3) * .5, .1)
@@ -380,8 +383,8 @@ func _do_verb(k: String) -> bool:
 	return false
 
 func interact() -> void:
-	if sim.mode == "hatch":
-		hatch_push()
+	if opening and sim.mode in ["hatch", "scene"]:
+		opening.press()
 		return
 	if _playing(): _do_verb("interact")
 
@@ -424,11 +427,11 @@ func _unhandled_input(ev: InputEvent) -> void:
 		if code == KEY_ESCAPE or code == KEY_P:
 			if sim.mode == "pause": resume()
 			elif hud.big_map: toggle_map()
-			elif sim.mode in ["play", "hatch"]: pause()
+			elif sim.mode in ["play", "hatch", "scene"]: pause()
 			get_viewport().set_input_as_handled()
 			return
-		if sim.mode == "hatch":
-			if code == KEY_E or code == KEY_SPACE: hatch_push()
+		if sim.mode in ["hatch", "scene"]:
+			if code == KEY_E or code == KEY_SPACE: interact()
 			return
 		if sim.mode != "play": return
 		if hud.big_map:
@@ -449,8 +452,11 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_M: toggle_map()
 			KEY_N: hud.nums.visible = not hud.nums.visible
 	elif ev is InputEventMouseMotion:
-		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and sim.mode in ["play", "hatch"] and not hud.big_map:
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and sim.mode in ["play", "hatch", "scene"] and not hud.big_map:
 			var mm := ev as InputEventMouseMotion
+			if opening and opening.handing < 0:
+				opening.look(Vector2(mm.relative.x, -mm.relative.y) * .0018)
+				return
 			sim.p.yaw += mm.relative.x * .0025
 			sim.p.pitch = clampf(sim.p.pitch - mm.relative.y * .0025, -1.1, 1.1)
 	elif ev is InputEventMouseButton:
@@ -458,10 +464,10 @@ func _unhandled_input(ev: InputEvent) -> void:
 		if not mb.pressed: return
 		_set_pad(false)
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
-			if sim.mode in ["play", "hatch", "chapter"] and not hud.big_map: _capture()
+			if sim.mode in ["play", "hatch", "scene", "chapter"] and not hud.big_map: _capture()
 			return
-		if sim.mode == "hatch":
-			hatch_push()
+		if sim.mode in ["hatch", "scene"]:
+			interact()
 			return
 		if mb.button_index == MOUSE_BUTTON_LEFT: _attack("bite")
 		elif mb.button_index == MOUSE_BUTTON_RIGHT: _attack("claw")
@@ -520,14 +526,14 @@ func _poll_pad(dt: float) -> void:
 	if not pad_on: return
 	if hit.call("options"):
 		if sim.mode == "pause": resume()
-		elif sim.mode in ["play", "hatch"]: pause()
+		elif sim.mode in ["play", "hatch", "scene"]: pause()
 		return
 	if sim.mode in ["pause", "end", "title"]:   # menus: Godot's own focus moves with the d-pad and stick
 		if hit.call("circle") and sim.mode == "pause": resume()
 		return
-	if sim.mode == "hatch":
+	if sim.mode in ["hatch", "scene"]:
 		_pad_look(right, dt)
-		if hit.call("cross") or hit.call("r2"): hatch_push()
+		if hit.call("cross") or hit.call("r2"): interact()
 		return
 	if sim.mode != "play": return
 	if hud.big_map:
@@ -560,5 +566,8 @@ func _poll_pad(dt: float) -> void:
 func _pad_look(st: Vector2, dt: float) -> void:
 	if st == Vector2.ZERO: return
 	var rate: float = LOOK[look_speed][1]
+	if opening and opening.handing < 0:
+		opening.look(Vector2(st.x, -st.y * .65 * (-1.0 if invert else 1.0)) * rate * .6 * dt)
+		return
 	sim.p.yaw += st.x * rate * dt
 	sim.p.pitch = clampf(sim.p.pitch - st.y * rate * .65 * dt * (-1.0 if invert else 1.0), -1.1, 1.1)

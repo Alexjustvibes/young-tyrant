@@ -24,7 +24,7 @@ func _step() -> void:
 	if f == 2: main.begin(586453295)
 	if sim.seed != 586453295 or main.hud.loading.visible: return
 	if sim.mode == "chapter": sim.chap_end = 0
-	if sim.mode == "hatch": main.hatch_push()
+	if sim.mode == "hatch": main.skip_opening()
 	if sim.mode != "play" or f < 150: return
 	main.stop = 1e9
 	if e == null:

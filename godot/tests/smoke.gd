@@ -29,8 +29,10 @@ func _step() -> void:
 		frame = 4
 	if sim.mode == "chapter": sim.chap_end = 0
 	if sim.mode == "hatch" and frame % 8 == 0:
-		main.hatch_push()
-		if sim.hatch == null: print("hatched at frame %d" % frame)
+		main.hatch_push()   # the scene itself: opening_check.gd
+		if frame > 60:
+			main.skip_opening()
+			print("hatched at frame %d: mode %s" % [frame, sim.mode])
 	if sim.mode == "play":
 		sim.input_f = 1.0 if (frame / 120) % 3 != 2 else 0.0
 		sim.p.yaw += 0.01

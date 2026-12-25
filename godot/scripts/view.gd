@@ -14,7 +14,7 @@ const CH := 24   # vegetation chunk size, in tiles
 const MAX_SPAWNS_PER_FRAME := 10
 
 const SHADER_WATER: Shader = preload("res://shaders/water.gdshader")
-const SHADER_FOLIAGE: Shader = preload("res://shaders/foliage.gdshader")
+
 const SHADER_TERRAIN: Shader = preload("res://shaders/terrain.gdshader")
 const SHADER_SCENT: Shader = preload("res://shaders/scent.gdshader")
 const SHADER_RAIN: Shader = preload("res://shaders/rain.gdshader")
@@ -35,8 +35,7 @@ var sun: DirectionalLight3D
 var terrain: MeshInstance3D
 var terrain_mat: ShaderMaterial
 var water_mat: ShaderMaterial
-var fern_mat: ShaderMaterial
-var grass_mat: ShaderMaterial
+var flora: Flora
 var moon: DirectionalLight3D
 var world: Node3D           # everything rebuilt for each new life
 var hgrid := PackedFloat32Array()
@@ -138,6 +137,7 @@ func set_quality(level: int) -> void:
 		env.ssao_enabled = quality >= 2
 		env.glow_enabled = quality >= 1
 	_chunk_dist = 250.0 if quality >= 2 else (225.0 if quality == 1 else 175.0)
+	if flora: flora.set_quality(self)
 	if terrain_mat:
 		terrain_mat.set_shader_parameter("detail_strength", 0.90 if quality >= 2 else (0.78 if quality == 1 else 0.45))
 
@@ -162,7 +162,8 @@ func trigger_attack(kind: String) -> void:
 			add_trauma(0.20)
 
 # ---------------- heights ----------------
-func height_at(x: float, y: float) -> float:
+func height_at(x: float, y: float) -> float: return lift(hgrid, x, y)
+static func lift(h: PackedFloat32Array, x: float, y: float) -> float:
 	var fx := clampf(x / T - .5, 0, W - 1.001)
 	var fy := clampf(y / T - .5, 0, H - 1.001)
 	var ix := int(fx)
@@ -170,7 +171,7 @@ func height_at(x: float, y: float) -> float:
 	var ax := fx - ix
 	var ay := fy - iy
 	var i := iy * W + ix
-	return lerpf(lerpf(hgrid[i], hgrid[i + 1], ax), lerpf(hgrid[i + W], hgrid[i + W + 1], ax), ay)
+	return lerpf(lerpf(h[i], h[i + 1], ax), lerpf(h[i + W], h[i + W + 1], ax), ay)
 
 ## What something at this place stands on: the ground, or a nest built on it.
 var mounds: Array[Node3D] = []
@@ -192,17 +193,15 @@ func seat_nest(m: Node3D, x: float, y: float) -> void:
 	if not mounds.has(m): mounds.append(m)
 	# nothing grows up through it
 	var at := Vector2(m.position.x, m.position.z)
-	for i in chunks.size():
-		if chunk_c[i].distance_to(at) > CH * T * M: continue
-		for mi in chunks[i].get_children():
-			if not mi is MultiMeshInstance3D or (mi.material_override != fern_mat and mi.material_override != grass_mat): continue
-			var mm: MultiMesh = mi.multimesh
-			for k in mm.instance_count:
-				var xf := mm.get_instance_transform(k)
-				if Vector2(xf.origin.x, xf.origin.z).distance_to(at) < 2.75 * m.scale.x: mm.set_instance_transform(k, Transform3D(Basis().scaled(Vector3.ONE * .001), xf.origin + Vector3.DOWN * 2))
+	if flora: flora.clear(self, at, 2.75 * m.scale.x)
 
-func _compute_heights() -> void:
-	var w := sim.w
+func _compute_heights() -> void: hgrid = heights(sim.w)
+
+static var _lay: PackedFloat32Array
+static var _lay_of: WorldGen.World
+## How high the land lies at every tile, in metres. Kept for the last world asked about.
+static func heights(w: WorldGen.World) -> PackedFloat32Array:
+	if _lay_of == w: return _lay
 	var t := w.t
 	var dW := PackedInt32Array()
 	dW.resize(W * H)
@@ -243,11 +242,14 @@ func _compute_heights() -> void:
 				if b == WorldGen.CLIFF: h[i] += 7 + n * 6
 				if b == WorldGen.MUD: h[i] = .12 + n * .2
 				if b == WorldGen.BEACH: h[i] = .3 + n * .3
-	hgrid = h.duplicate()
+	var res := h.duplicate()
 	for y in range(1, H - 1):
 		for x in range(1, W - 1):
 			var i := y * W + x
-			if h[i] > 0: hgrid[i] = (h[i] * 4 + h[i - 1] + h[i + 1] + h[i - W] + h[i + W]) / 8
+			if h[i] > 0: res[i] = (h[i] * 4 + h[i - 1] + h[i + 1] + h[i - W] + h[i + W]) / 8
+	_lay = res
+	_lay_of = w
+	return res
 
 # ---------------- textures drawn in code ----------------
 static func _blend_px(img: Image, x: int, y: int, c: Color) -> void:
@@ -306,95 +308,6 @@ static func _ellipse_soft(img: Image, cx: float, cy: float, rx: float, ry: float
 			if d > 1.0: continue
 			var a := 1.0 if d < 1.0 - feather else clampf((1.0 - d) / maxf(feather, 0.001), 0.0, 1.0)
 			_blend_px(img, x, y, Color(c.r, c.g, c.b, c.a * a))
-
-func _ground_tex() -> ImageTexture:
-	if _tex_cache.has("ground"): return _tex_cache.ground
-	var S := 128
-	var img := Image.create(S, S, true, Image.FORMAT_RGB8)
-	for y in S:
-		for x in S:
-			var v := (190 + WorldGen.fhash(x, y, 9) * 65 * (WorldGen.vnoise(x / 8.0, y / 8.0, 4) * .6 + .4)) / 255.0
-			img.set_pixel(x, y, Color(v, v, v))
-	img.generate_mipmaps()
-	var tex := ImageTexture.create_from_image(img)
-	_tex_cache.ground = tex
-	return tex
-
-## 256x256 multi-frond Cretaceous fern with arched stems, serrated leaflets & sunlit tip highlights
-func _fern_tex() -> ImageTexture:
-	if _tex_cache.has("fern"): return _tex_cache.fern
-	var S := 256
-	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0, 0, 0, 0))
-	var stem_base := Color("#2a421e")
-	var stem_tip := Color("#5b8438")
-	var leaf_dark := Color("#365d24")
-	var leaf_mid := Color("#4f8032")
-	var leaf_tip := Color("#7ea646")
-	for j in range(-4, 5):
-		var rot := j * 0.255
-		var height_k := 0.96 - absf(float(j)) * 0.045
-		var arch_k := float(j) * 14.0
-		var cr := cos(rot)
-		var sr := sin(rot)
-		var to_px := func(px: float, py: float) -> Vector2:
-			return Vector2(S * 0.5 + px * cr - py * sr, S - 3.0 + px * sr + py * cr)
-		var prev: Vector2 = to_px.call(0.0, 0.0)
-		for k in range(1, 17):
-			var tt := k / 16.0
-			var bx := (2.0 * (1.0 - tt) * tt * arch_k * 0.45 + tt * tt * arch_k)
-			var by := -(2.0 * (1.0 - tt) * tt * (S * 0.52) + tt * tt * (S * 0.93 * height_k))
-			var cur: Vector2 = to_px.call(bx, by)
-			_taper_line(img, prev.x, prev.y, cur.x, cur.y, lerpf(4.4, 1.4, (k - 1) / 16.0), lerpf(4.4, 1.4, tt), stem_base.lerp(stem_tip, (k - 1) / 16.0), stem_base.lerp(stem_tip, tt))
-			prev = cur
-		var tt2 := 0.14
-		while tt2 < 0.96:
-			var bx := (2.0 * (1.0 - tt2) * tt2 * arch_k * 0.45 + tt2 * tt2 * arch_k)
-			var by := -(2.0 * (1.0 - tt2) * tt2 * (S * 0.52) + tt2 * tt2 * (S * 0.93 * height_k))
-			var env_w := sin(clampf((tt2 - 0.08) / 0.92, 0.0, 1.0) * PI)
-			var plen := (10.0 + 26.0 * env_w) * height_k
-			var base_col := leaf_dark.lerp(leaf_mid, clampf(tt2 * 1.15, 0.0, 1.0))
-			var tip_col := leaf_mid.lerp(leaf_tip, clampf(tt2 * 1.2, 0.0, 1.0))
-			var a: Vector2 = to_px.call(bx, by)
-			for side in [-1.0, 1.0]:
-				var mid_pt: Vector2 = to_px.call(bx + side * plen * 0.55, by - 5.5 - env_w * 4.0)
-				var tip_pt: Vector2 = to_px.call(bx + side * plen, by - 8.5 - env_w * 5.0)
-				_taper_line(img, a.x, a.y, mid_pt.x, mid_pt.y, 4.6 * (0.55 + 0.45 * env_w), 3.4 * (0.5 + 0.5 * env_w), base_col, base_col.lerp(tip_col, 0.55))
-				_taper_line(img, mid_pt.x, mid_pt.y, tip_pt.x, tip_pt.y, 3.4 * (0.5 + 0.5 * env_w), 1.4, base_col.lerp(tip_col, 0.55), tip_col)
-			tt2 += 0.058
-	img.generate_mipmaps()
-	var tex := ImageTexture.create_from_image(img)
-	_tex_cache.fern = tex
-	return tex
-
-## 128x128 prehistoric sedge / low ground-cover tuft
-func _grass_tex() -> ImageTexture:
-	if _tex_cache.has("grass"): return _tex_cache.grass
-	var S := 128
-	var img := Image.create(S, S, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0, 0, 0, 0))
-	var root_c := Color("#2e441f")
-	var mid_c := Color("#557a34")
-	var tip_c := Color("#8ca34b")
-	for i in 15:
-		var u := (float(i) / 14.0) * 2.0 - 1.0
-		var bx0 := S * 0.5 + u * 26.0
-		var by0 := float(S - 1)
-		var lean := u * 28.0 + sin(float(i) * 2.3) * 10.0
-		var h := S * (0.52 + 0.42 * (1.0 - absf(u) * 0.55) - fmod(float(i) * 0.37, 0.22))
-		var prev := Vector2(bx0, by0)
-		var c_base := root_c.lerp(mid_c, fmod(float(i) * 0.29, 0.35))
-		var c_tip := mid_c.lerp(tip_c, 0.45 + fmod(float(i) * 0.41, 0.55))
-		for s in range(1, 9):
-			var t0 := float(s - 1) / 8.0
-			var t1 := float(s) / 8.0
-			var cur := Vector2(bx0 + lean * t1 * t1, by0 - h * t1 + absf(lean) * 0.14 * t1 * t1)
-			_taper_line(img, prev.x, prev.y, cur.x, cur.y, lerpf(5.2, 1.1, t0), lerpf(5.2, 1.1, t1), c_base.lerp(c_tip, t0), c_base.lerp(c_tip, t1))
-			prev = cur
-	img.generate_mipmaps()
-	var tex := ImageTexture.create_from_image(img)
-	_tex_cache.grass = tex
-	return tex
 
 ## Soft circular moon disc with gentle lunar maria and luminous edge
 func _moon_tex() -> ImageTexture:
@@ -494,8 +407,7 @@ func build_scene() -> void:
 	egg = null
 	terrain_mat = null
 	water_mat = null
-	fern_mat = null
-	grass_mat = null
+	flora = null
 	rain_mat = null
 	mote_mat = null
 	world = Node3D.new()
@@ -509,6 +421,10 @@ func build_scene() -> void:
 	mounds.clear()
 	seat_nest(nest_view, n.x, n.y)
 	world.add_child(nest_view)
+	var ev: Array[Node3D] = nest_view.get_meta("eggs")
+	for k in mini(ev.size(), sim.scene.eggs.size()):
+		var q: Vector2 = sim.scene.eggs[k]
+		ev[k].global_position = Vector3(q.x * M, stand_at(q.x, q.y) + Egg.stands(ev[k].basis, .165), q.y * M)
 	_build_sniff()
 	_build_rain()
 	_build_motes()
@@ -569,16 +485,22 @@ func _build_sky_bits() -> void:
 	moon_disc.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	world.add_child(moon_disc)
 
+## For each kind of country: how much litter, green, mud and sand lies on it (stone is the rest), and a tint.
+const GROUND := {
+	WorldGen.SEA: [0, 0, 1, 0, .55], WorldGen.DEEP: [0, 0, 1, 0, .55], WorldGen.SHALLOW: [0, 0, 1, 0, .8], WorldGen.MUD: [0, 0, 1, 0, 1.0], WorldGen.SWAMP: [.25, 0, .75, 0, .75],
+	WorldGen.FOREST: [.85, .15, 0, 0, 1.0], WorldGen.FERN: [.10, .90, 0, 0, 1.12], WorldGen.FLATS: [.08, .22, .20, .50, 1.04], WorldGen.UPLAND: [.10, .12, .10, .33, 1.0],
+	WorldGen.BEACH: [0, 0, 0, 1, 1.12], WorldGen.CLIFF: [0, 0, 0, 0, .95], WorldGen.BURNED: [.75, .05, .20, 0, .42],
+}
 func _build_terrain() -> void:
 	var w := sim.w
 	var pos := PackedVector3Array()
 	var nor := PackedVector3Array()
 	var col := PackedColorArray()
-	var uv := PackedVector2Array()
+	var kinds := PackedByteArray()
 	pos.resize(W * H)
 	nor.resize(W * H)
 	col.resize(W * H)
-	uv.resize(W * H)
+	kinds.resize(W * H * 4)
 	var nc := WorldGen.Fbm.new(5, 1, 0, W / 3.0, 0, H / 3.0)
 	for y in H:
 		for x in W:
@@ -590,18 +512,11 @@ func _build_terrain() -> void:
 			var hd := hgrid[i + W] if y < H - 1 else hgrid[i]
 			nor[i] = Vector3(hl - hr, 2 * T * M, hu - hd).normalized()
 			var b := w.t[i]
-			var c: Array = WorldGen.BIOME[b].c
-			var n := .9 + nc.at(x / 3.0, y / 3.0) * .2
-			var slope := absf(hgrid[i] - hgrid[i + 1]) + absf(hgrid[i] - hgrid[i + W]) if x < W - 1 and y < H - 1 else 0.0
-			var r: float = c[0]
-			var g: float = c[1]
-			var bl: float = c[2]
-			if b == WorldGen.SHALLOW or b == WorldGen.SWAMP or b == WorldGen.DEEP or b == WorldGen.SEA:
-				r = 86; g = 78; bl = 56
-			if slope > 1.6 and b != WorldGen.CLIFF:
-				r = lerpf(r, 120, .5); g = lerpf(g, 108, .5); bl = lerpf(bl, 92, .5)
-			col[i] = Color(r / 255 * n, g / 255 * n, bl / 255 * n)
-			uv[i] = Vector2(x, y)
+			var g: Array = GROUND[b]
+			var n: float = (.92 + nc.at(x / 3.0, y / 3.0) * .18) * g[4]
+			col[i] = Color(n, n, n)
+			if b == WorldGen.FLATS: col[i] = Color(n * 1.04, n * .97, n * .82)
+			for part in 4: kinds[i * 4 + part] = int(float(g[part]) * 255)
 	var idx := PackedInt32Array()
 	idx.resize((W - 1) * (H - 1) * 6)
 	var k := 0
@@ -616,12 +531,13 @@ func _build_terrain() -> void:
 	arr[Mesh.ARRAY_VERTEX] = pos
 	arr[Mesh.ARRAY_NORMAL] = nor
 	arr[Mesh.ARRAY_COLOR] = col
-	arr[Mesh.ARRAY_TEX_UV] = uv
+	arr[Mesh.ARRAY_CUSTOM0] = kinds
 	arr[Mesh.ARRAY_INDEX] = idx
 	var tm := ArrayMesh.new()
-	tm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+	tm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr, [], {}, Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT)
 	terrain_mat = ShaderMaterial.new()
 	terrain_mat.shader = SHADER_TERRAIN
+	for lay: String in ["litter", "green", "mud", "sand", "stone"]: terrain_mat.set_shader_parameter(lay, load(Flora.DIR + "ground_%s.png" % lay))
 	terrain_mat.set_shader_parameter("wetness", 0.0)
 	terrain_mat.set_shader_parameter("detail_strength", 0.88 if quality >= 1 else 0.55)
 	terrain = MeshInstance3D.new()
@@ -642,217 +558,9 @@ func _build_terrain() -> void:
 	water.position = Vector3(W * T * M / 2, 0, H * T * M / 2)
 	world.add_child(water)
 
-## one mesh from several primitives, each placed and coloured, flat shaded
-static func _merged(parts: Array) -> ArrayMesh:
-	var v := PackedVector3Array()
-	var n := PackedVector3Array()
-	var c := PackedColorArray()
-	for pt: Array in parts:
-		var arrays: Array = (pt[0] as PrimitiveMesh).get_mesh_arrays()
-		var xf: Transform3D = pt[1]
-		var col := Color(pt[2])
-		var sv: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-		var si: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
-		for i in range(0, si.size(), 3):
-			var a := xf * sv[si[i]]
-			var b := xf * sv[si[i + 1]]
-			var d := xf * sv[si[i + 2]]
-			var fn := (d - a).cross(b - a)
-			if fn.length_squared() < 1e-14: continue
-			fn = fn.normalized()
-			v.append_array([a, b, d])
-			n.append_array([fn, fn, fn])
-			c.append_array([col, col, col])
-	var arr := []
-	arr.resize(Mesh.ARRAY_MAX)
-	arr[Mesh.ARRAY_VERTEX] = v
-	arr[Mesh.ARRAY_NORMAL] = n
-	arr[Mesh.ARRAY_COLOR] = c
-	var m := ArrayMesh.new()
-	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
-	return m
-
-static func _cyl(top: float, bot: float, h: float, seg: int) -> CylinderMesh:
-	var m := CylinderMesh.new()
-	m.top_radius = top; m.bottom_radius = bot; m.height = h; m.radial_segments = seg; m.rings = 1
-	return m
-
-static func _ball(seg: int, rings: int) -> SphereMesh:
-	var m := SphereMesh.new()
-	m.radius = 1; m.height = 2; m.radial_segments = seg; m.rings = rings
-	return m
-
-static func _xf(pos: Vector3, euler: Vector3 = Vector3.ZERO, scl: Vector3 = Vector3.ONE) -> Transform3D:
-	return Transform3D(Basis.from_euler(euler).scaled(scl), pos)
-
-## Trees, ferns, grass tufts, rocks and reeds, one MultiMesh per kind per 24 x 24 tile chunk so far chunks can be hidden.
 func _build_vegetation() -> void:
-	var w := sim.w
-	var seed := sim.seed
-	var up := func(y: float) -> Transform3D: return Transform3D(Basis.IDENTITY, Vector3(0, y, 0))
-	var geos := {
-		# Lush multi-tiered prehistoric conifer/redwood: trunk cleanly tapered inside canopy (never pokes through crown!)
-		tree = _merged([
-			[_cyl(.078, .112, .18, 7), _xf(Vector3(0, .09, 0)), "#463423"],                                       # mossy flared root base
-			[_cyl(.012, .078, .66, 7), _xf(Vector3(0, .48, 0)), "#523a26"],                                       # tapered bark trunk (ends at y=0.81 inside tier 4)
-			[_cyl(.040, .295, .28, 9), _xf(Vector3(.01, .39, -.008), Vector3(.035, 0, -.025)), "#233c20"],        # tier 1: deep sweeping lower boughs
-			[_cyl(.034, .248, .28, 9), _xf(Vector3(-.008, .54, .01), Vector3(-.028, .4, .03)), "#2a4925"],        # tier 2: shaded pine
-			[_cyl(.026, .198, .27, 8), _xf(Vector3(.007, .69, .006), Vector3(.025, .9, -.02)), "#32562b"],        # tier 3: rich emerald
-			[_cyl(.018, .145, .25, 8), _xf(Vector3(-.005, .83, -.005), Vector3(-.02, 1.3, .02)), "#3c6430"],      # tier 4: olive-pine upper crown
-			[_cyl(0.0, .092, .24, 7), _xf(Vector3(0, .96, 0), Vector3(.015, .5, 0)), "#497337"],                  # tier 5: sunlit spire apex (y=1.08)
-		]),
-		snag = _merged([
-			[_cyl(.014, .090, .96, 6), _xf(Vector3(0, .48, 0), Vector3(.03, 0, -.02)), "#30261e"],
-			[_cyl(.008, .034, .28, 5), _xf(Vector3(.08, .62, .03), Vector3(.1, 0, -.75)), "#382c22"],
-			[_cyl(.006, .028, .22, 5), _xf(Vector3(-.06, .74, -.04), Vector3(-.2, 0, .68)), "#342920"],
-		]),
-		rock = _merged([
-			[_ball(6, 3), _xf(Vector3(0, 0, 0), Vector3(.2, .4, .1), Vector3(1.0, .78, .92)), "#7b7164"],
-			[_ball(5, 3), _xf(Vector3(.35, -.18, .22), Vector3(-.1, .9, .3), Vector3(.62, .52, .58)), "#6b6257"],
-		]),
-		shrub = _merged([
-			[_ball(6, 4), _xf(Vector3(0, .35, 0), Vector3.ZERO, Vector3(.95, .68, .92)), "#4f5e2c"],
-			[_ball(6, 3), _xf(Vector3(.42, .28, .22), Vector3.ZERO, Vector3(.68, .55, .66)), "#5e6e34"],
-			[_ball(5, 3), _xf(Vector3(-.38, .26, -.18), Vector3.ZERO, Vector3(.64, .52, .62)), "#455427"],
-		]),
-		reed = _merged([
-			[_cyl(0, .034, 1.0, 4), up.call(.5), "#76844b"],
-			[_cyl(0, .028, .85, 4), _xf(Vector3(.08, .41, .04), Vector3(.08, 0, -.12)), "#869154"],
-			[_cyl(0, .026, .78, 4), _xf(Vector3(-.07, .38, -.05), Vector3(-.10, 0, .09)), "#6a7943"],
-		]),
-	}
-	# Crossed upright foliage quads (reused for ferns and ground-cover grass tufts) with gently fanned normals
-	var fv := PackedVector3Array()
-	var fuv := PackedVector2Array()
-	var fn := PackedVector3Array()
-	for rot: float in [0.0, PI / 2]:
-		var bx := Basis(Vector3.UP, rot)
-		var q := [Vector3(-.5, 0, 0), Vector3(.5, 0, 0), Vector3(.5, 1, 0), Vector3(-.5, 1, 0)]
-		var quv := [Vector2(0, 1), Vector2(1, 1), Vector2(1, 0), Vector2(0, 0)]
-		var qn := [Vector3(-.22, .92, .32).normalized(), Vector3(.22, .92, .32).normalized(), Vector3(.26, .90, -.32).normalized(), Vector3(-.26, .90, -.32).normalized()]
-		for k: int in [0, 2, 1, 0, 3, 2]:
-			fv.append(bx * q[k])
-			fuv.append(quv[k])
-			fn.append((bx * qn[k]).normalized())
-	var farr := []
-	farr.resize(Mesh.ARRAY_MAX)
-	farr[Mesh.ARRAY_VERTEX] = fv
-	farr[Mesh.ARRAY_TEX_UV] = fuv
-	farr[Mesh.ARRAY_NORMAL] = fn
-	var fern := ArrayMesh.new()
-	fern.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, farr)
-	geos.fern = fern
-	geos.grass = fern
-
-	var vmat := StandardMaterial3D.new()
-	vmat.vertex_color_use_as_albedo = true
-	vmat.vertex_color_is_srgb = true
-	vmat.roughness = .92
-
-	fern_mat = ShaderMaterial.new()
-	fern_mat.shader = SHADER_FOLIAGE
-	fern_mat.set_shader_parameter("albedo_tex", _fern_tex())
-	fern_mat.set_shader_parameter("alpha_scissor", 0.42)
-	fern_mat.set_shader_parameter("wind_strength", 0.35)
-	fern_mat.set_shader_parameter("translucency", 0.38)
-
-	grass_mat = ShaderMaterial.new()
-	grass_mat.shader = SHADER_FOLIAGE
-	grass_mat.set_shader_parameter("albedo_tex", _grass_tex())
-	grass_mat.set_shader_parameter("alpha_scissor", 0.38)
-	grass_mat.set_shader_parameter("wind_strength", 0.45)
-	grass_mat.set_shader_parameter("translucency", 0.32)
-
-	var nest: Vector2i = w.L.nest
-	for cy in range(0, H, CH):
-		for cx in range(0, W, CH):
-			var L := { tree = [], fern = [], grass = [], rock = [], shrub = [], reed = [], snag = [] }
-			for ty in range(cy, mini(H, cy + CH)):
-				for tx in range(cx, mini(W, cx + CH)):
-					var b := w.t[ty * W + tx]
-					var at_nest := absi(tx - nest.x) <= 1 and absi(ty - nest.y) <= 1
-					for s in 3:
-						var h := WorldGen.fhash(tx * 3 + s, ty, seed)
-						var type := ""
-						var sxz := 0.0
-						var sy := 0.0
-						if at_nest:
-							if s == 0 and b == WorldGen.FERN and h < .3: type = "fern"; sxz = .8; sy = .6
-						elif b == WorldGen.FOREST:
-							if s == 0 and h < .55: type = "tree"; sxz = 14 + h * 26; sy = sxz
-							elif h < .45: type = "fern"; sxz = 1 + h * 1.6; sy = .9 + h * 1.4
-							elif s == 2 and h < .78: type = "grass"; sxz = 1.15 + h * 1.1; sy = .52 + h * .58
-						elif b == WorldGen.FERN:
-							if h < .8: L.fern.append([tx, ty, s, .9 + h * 1.2, .7 + h * 1.3, b])
-							if s == 0 and h < .04: type = "tree"; sxz = 16; sy = 16
-							elif s > 0 and h < .68: L.grass.append([tx, ty, s + 3, 1.05 + h * 1.2, .48 + h * .55, b])
-						elif b == WorldGen.SWAMP:
-							if s == 0 and h < .15: type = "snag"; sxz = 8 + h * 30; sy = sxz
-							elif h < .35: type = "reed"; sxz = 1.5; sy = 1.4 + h * 2
-							elif s == 2 and h < .55: type = "grass"; sxz = 1.2 + h * .9; sy = .62 + h * .55
-						elif b == WorldGen.MUD and h < .2: type = "reed"; sxz = 1.5; sy = 1 + h * 3
-						elif b == WorldGen.FLATS:
-							if s == 0 and h < .08: type = "shrub"; sxz = .6 + h * 6; sy = .5 + h * 4
-							elif s == 1 and h < .05: type = "rock"; sxz = .3 + h * 8; sy = .3 + h * 6
-							elif s == 2 and h < .42: type = "grass"; sxz = 1.1 + h * 1.1; sy = .42 + h * .45
-						elif b == WorldGen.UPLAND:
-							if s == 0 and h < .12: type = "rock"; sxz = .5 + h * 14; sy = .4 + h * 8
-							elif s == 2 and h < .26: type = "grass"; sxz = 1.0 + h * .9; sy = .38 + h * .42
-						elif b == WorldGen.CLIFF and s == 0 and h < .6: type = "rock"; sxz = 2 + h * 5; sy = 2 + h * 6
-						elif b == WorldGen.BURNED and s == 0 and h < .3: type = "snag"; sxz = 6 + h * 20; sy = sxz
-						if type != "": (L[type] as Array).append([tx, ty, s, sxz, sy, b])
-			var group := Node3D.new()
-			for type: String in L:
-				var list: Array = L[type]
-				if list.is_empty(): continue
-				var mm := MultiMesh.new()
-				mm.transform_format = MultiMesh.TRANSFORM_3D
-				mm.use_colors = true
-				mm.mesh = geos[type]
-				mm.instance_count = list.size()
-				for n in list.size():
-					var it: Array = list[n]
-					var tx: int = it[0]
-					var ty: int = it[1]
-					var s: int = it[2]
-					var sxz: float = it[3]
-					var sy: float = it[4]
-					var biome_id: int = it[5]
-					var x := (tx + WorldGen.fhash(tx, ty * 3 + s, 11)) * T   # the same spot sim.trunks() uses for trunks
-					var y := (ty + WorldGen.fhash(tx * 7 + s, ty, 13)) * T
-					var r := WorldGen.fhash(tx, ty, s + 31)
-					var r2 := WorldGen.fhash(tx + 17, ty + 29, s + 53)
-					var wide := sxz * .7 if type == "tree" or type == "snag" else sxz
-					var bs := Basis(Vector3.UP, r * TAU)
-					if type == "tree":
-						# Subtle organic tilt (up to ~3.5 degrees) so conifer groves feel alive, never rigid cones
-						bs = Basis(Vector3(1, 0, 0), (r2 - .5) * .11) * Basis(Vector3(0, 0, 1), (r - .5) * .11) * bs
-					bs = bs.scaled(Vector3(wide, sy, wide))
-					var base_y := height_at(x, y) - (sy * .3 if type == "rock" else (0.04 if type == "grass" else 0.0))
-					mm.set_instance_transform(n, Transform3D(bs, Vector3(x * M, base_y, y * M)))
-					var cc: Color
-					if type == "fern":
-						cc = Color(.78 + r * .42, .84 + r2 * .32, .66 + r * .30)
-					elif type == "grass":
-						if biome_id == WorldGen.FLATS or biome_id == WorldGen.UPLAND:
-							cc = Color(1.06 + r * .24, .94 + r2 * .22, .62 + r * .18)   # warm golden dry sedge
-						elif biome_id == WorldGen.SWAMP:
-							cc = Color(.66 + r * .24, .82 + r2 * .26, .58 + r * .20)    # lush damp marsh sedge
-						else:
-							cc = Color(.78 + r * .34, .88 + r2 * .28, .62 + r * .24)    # verdant meadow grass
-					elif type == "tree":
-						cc = Color(.78 + r * .34, .82 + r2 * .32, .74 + r * .26)
-					else:
-						cc = Color(.82 + r * .3, .82 + r * .3, .82 + r * .3)
-					mm.set_instance_color(n, cc)
-				var mi := MultiMeshInstance3D.new()
-				mi.multimesh = mm
-				mi.material_override = fern_mat if type == "fern" else (grass_mat if type == "grass" else vmat)
-				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if type in ["tree", "rock", "snag"] else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				group.add_child(mi)
-			world.add_child(group)
-			chunks.append(group)
-			chunk_c.append(Vector2((cx + CH / 2.0) * T * M, (cy + CH / 2.0) * T * M))
+	flora = Flora.new()
+	flora.build(self)
 
 func _build_sniff() -> void:
 	sniff_mi = MeshInstance3D.new()
@@ -1410,6 +1118,7 @@ func draw_ent(e: Ent, t: float, dt: float) -> void:
 	if posed: Models.pose_rig(r, t, (2.0 if e.running else 1.0) if e.moving and sim.mode == "play" else 0.0, e.id, o if o.size() == 9 else _rest9)
 
 # ---------------- hatching ----------------
+var shell: Node3D        # the pieces of your own egg
 func start_hatch() -> void:
 	var p := sim.p
 	var eye_h: float = Species.ALL.trex.sz * sim.p_scale() * M * .3
@@ -1417,6 +1126,7 @@ func start_hatch() -> void:
 	if nest_view and Vector2(nest_view.position.x - p.x * M, nest_view.position.z - p.y * M).length() < 1.2: egg.lies_in(nest_view.position)
 	world.add_child(egg.group)
 	world.add_child(egg.pieces)   # these stay in the nest after you are out
+	shell = egg.pieces
 	lid_k = 1
 	cam_dip = -.38
 	sim.hatch = { n = 0 }
@@ -1469,9 +1179,9 @@ func _scene_light(dt: float) -> void:
 	sky_mat.ground_horizon_color = hor
 	sky_mat.ground_bottom_color = hor.darkened(.52)
 
-	env.fog_light_color = hor.lerp(Color("#c6d6cd"), mist_k * 0.25 * day01)
+	env.fog_light_color = hor.lerp(Color("#a9c0b4"), (.45 + mist_k * 0.25) * day01)
 	var dawn_mist := 0.0012 * warm if is_dawn else 0.0005 * warm
-	env.fog_density = lerpf(.0062, .0034, day01) + storm * .0046 + mist_k * .0022 + dawn_mist + (.0006 if sim.p.crouch else 0.0)
+	env.fog_density = lerpf(.0062, .0028, day01) + storm * .0046 + mist_k * .0014 + dawn_mist + (.0006 if sim.p.crouch else 0.0)
 	env.fog_sun_scatter = clampf((day01 * 0.28 + warm * 0.48) * (1.0 - storm * 0.78), 0.0, 0.72)
 
 	var az := f * TAU - PI / 2
@@ -1515,16 +1225,7 @@ func _scene_light(dt: float) -> void:
 		water_mat.set_shader_parameter("wind_dir", _wind_dir)
 	if terrain_mat:
 		terrain_mat.set_shader_parameter("wetness", storm)
-	if fern_mat:
-		fern_mat.set_shader_parameter("wind_strength", wind_pow * 0.95)
-		fern_mat.set_shader_parameter("wind_dir", _wind_dir)
-		fern_mat.set_shader_parameter("wetness", storm)
-		fern_mat.set_shader_parameter("sun_tint", sun.light_color.lerp(Color("#7ea83e"), 0.55))
-	if grass_mat:
-		grass_mat.set_shader_parameter("wind_strength", wind_pow * 1.15)
-		grass_mat.set_shader_parameter("wind_dir", _wind_dir)
-		grass_mat.set_shader_parameter("wetness", storm)
-		grass_mat.set_shader_parameter("sun_tint", sun.light_color.lerp(Color("#88ae46"), 0.5))
+	if flora: flora.weather(wind_pow, _wind_dir, storm)
 	if mote_mat and motes:
 		var firefly_mix := smoothstep(0.32, 0.76, night)
 		var lush_biome := 1.0 if biome_now in [WorldGen.FERN, WorldGen.FOREST, WorldGen.SWAMP] else (0.45 if biome_now in [WorldGen.FLATS, WorldGen.MUD] else 0.15)
@@ -1627,6 +1328,7 @@ func render(t: float, dt: float) -> void:
 	cam.fov = fov
 
 	for i in chunks.size(): chunks[i].visible = chunk_c[i].distance_to(Vector2(cp.x, cp.z)) < _chunk_dist
+	if flora: flora.follow(cp)
 	var ev: Array[Node3D] = nest_view.get_meta("eggs")
 	for i in ev.size(): ev[i].visible = i < int(sim.F.get("eggs", 0))
 	mouthful.visible = p.meat > 0

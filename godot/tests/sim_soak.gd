@@ -1,6 +1,7 @@
 extends SceneTree
 ## Runs whole lives headless with a wandering, button-mashing player and checks the simulation holds up.
 ## godot --headless --path godot --script res://tests/sim_soak.gd
+## With a seed after --, only that life, so that several can run side by side.
 ## Exit code 0 when every check passes.
 
 var failed := 0
@@ -19,7 +20,8 @@ class Recorder extends SimUI:
 	func end(kind: String) -> void: ended = kind if kind != "" else "died"
 
 func _initialize() -> void:
-	for s: int in [1, 586453295]:
+	var seeds: Array = Array(OS.get_cmdline_user_args()).map(func(a: String) -> int: return a.to_int())
+	for s: int in (seeds if seeds.size() else [1, 586453295]):
 		soak(s)
 	print("FAILED %d" % failed if failed else "ALL PASSED")
 	quit(1 if failed else 0)

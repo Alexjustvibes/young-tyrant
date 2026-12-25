@@ -229,6 +229,49 @@ def owl_face(f):
     return f["ex"] + .22 * (.62 - f["rel"]) + .16 + .05 * (f["n2"] - .5)
 
 
+UMBER = "3b2b22"      # the dark brown her top feathers read as, for the stripe on the face and the feet
+
+
+def owl_cheek(f):
+    """1 on the crown and cheeks, where the dark feathers meet the face; 0 on the throat, below where they stop."""
+    return ss(.46, .80, f["rel"] + .06 * (f["n2"] - .5))
+
+
+def owl_stripe(f, grow=0):
+    """The dark on the face, like a tiger's stripe: broad from the crown down over the eye, which it swallows like
+    eyeshadow, then sweeping back down the cheek to a point on the jaw, a little below where the dark feathers stop."""
+    down = np.clip(-f["ez"] / 1.0, 0, 1)                           # 0 level with the eye, 1 at the point
+    middle = -.06 - .20 * ss(0, 1, down) - .05 * ss(.05, .30, f["ez"])
+    half = (.28 - .05 * ss(.08, .30, f["ez"])) * (1 - down) ** 1.5
+    ragged = (.10 * (f["n2"] - .5) + .05 * (f["n1"] - .5)) * np.clip(half / .15, 0, 1)
+    soft = 1 + 2.2 * down                                          # and a softer edge the nearer the point
+    return ss(-.012 * soft, .03 * soft, half + grow * np.clip(half / .10, 0, 1) - abs(f["ex"] - middle) + ragged) * (down < 1) * ss(2.9, 3.2, f["x"])
+
+
+def owl_stripe_colour(f):
+    """Dark brown round the eye, easing into the cloak's medium brown towards the point, so it melts into the jaw."""
+    return mix(hexc(UMBER), hexc("6f4e33"), ss(.08, .62, -f["ez"] / 1.0 + .10 * (f["n2"] - .5)))
+
+
+def owl_faced(f):
+    """How much of the face's colour the skin has: a crisp edge under the dark stripe, a long soft one on the throat."""
+    loose = 1 - owl_cheek(f)
+    return ss(-.02 - .34 * loose, .06 + .80 * loose, owl_face(f) + .30 * loose * (f["n1"] - .5) + .16 * loose * (f["n2"] - .5)) * ss(2.7, 3.0, f["x"])
+
+
+def owl_skin(f):
+    x, rel = f["x"], f["rel"]
+    skin = mix(hexc("6b4632"), hexc("402820"), ss(.5, .95, rel))
+    skin = mix(skin, hexc("8a6248"), .7 * (1 - ss(.05, .45, abs(f["ex"] - .35))) * ss(.35, .6, rel) * (1 - ss(.7, .9, rel)))
+    skin = mix(skin, hexc("2a1a15"), .85 * (1 - ss(.08, .2, np.hypot(f["ex"], f["ez"]))))
+    return mix(skin, hexc("a8967c"), .7 * ss(4.72, 5.05, x))
+
+
+def owl_legs(f):
+    """How dark the legs are, in the same steps as the cloak: the back's dark on the feet, brown over the ankles, then tan."""
+    return 1 - ss(.30, 1.85, f["z"] + .34 * (f["n1"] - .5) + .16 * (f["n2"] - .5))
+
+
 def owl(f):
     x, rel, z = f["x"], f["rel"], f["z"]
     c = tan(f)
@@ -239,27 +282,24 @@ def owl(f):
     d1, _, pick = cells(f["p"], 7.5, 60)
     dark = mix(dark, hexc("cfd3d6"), .85 * (1 - ss(.09, .16, d1)) * (pick > .55))
     c = owl_tail(owl_blend(c, dark, owl_dark(f)), f)
-    face = owl_face(f)
-    skin = mix(hexc("6b4632"), hexc("402820"), ss(.5, .95, rel))
-    skin = mix(skin, hexc("8a6248"), .7 * (1 - ss(.05, .45, abs(f["ex"] - .35))) * ss(.35, .6, rel) * (1 - ss(.7, .9, rel)))
-    skin = mix(skin, hexc("2a1a15"), .85 * (1 - ss(.08, .2, np.hypot(f["ex"], f["ez"]))))
-    skin = mix(skin, hexc("a8967c"), .7 * ss(4.72, 5.05, x))
-    c = mix(c, skin, ss(-.02, .06, face))
-    c = mix(c, hexc("17120f"), (1 - ss(.04, .10, abs(face))) * ss(2.9, 3.2, x))
-    leg = mix(hexc("b8935d"), hexc("5e4229"), 1 - ss(.15, .7, z))
-    return mix(c, leg, f["leg"])
+    c = mix(c, owl_skin(f), owl_faced(f))
+    c = mix(c, owl_stripe_colour(f), owl_stripe(f))
+    shade = mix(hexc(UMBER), hexc("2c211c"), .6 * ss(.45, .75, f["n2"]))
+    return mix(c, owl_blend(c, shade, owl_legs(f)), 1 - ss(1.6, 1.95, z))
 
 
 def owl_feather(f, r):
     dark = np.clip(owl_dark(f) + .22 * (r - .5) * (owl_dark(f) > .02), 0, 1)
-    ring = (1 - ss(.13, .22, abs(owl_face(f) + .06))) * ss(2.9, 3.2, f["x"])
+    ring = owl_stripe(f, .03)
     cream = mix(hexc("dcc8a0"), hexc("b88e54"), ss(0, .6, f["rel"] + .3 * (f["n1"] - .5)))
     night = mix(hexc("1a1c26"), hexc("3d2d24"), ss(.45, .7, f["n2"]))
-    base = mix(owl_tail(owl_blend(cream, night, dark), f), hexc("17120f"), ring)
-    edge = owl_tail(mix(owl_blend(np.broadcast_to(hexc("e6d8b8"), base.shape), np.broadcast_to(hexc("463a32"), base.shape), dark), base, ring), f)
+    base = mix(owl_tail(owl_blend(cream, night, dark), f), owl_stripe_colour(f), ring)
+    faced = owl_faced(f) * (1 - owl_cheek(f))                      # under the throat they take on the jaw's colour
+    base = mix(base, owl_skin(f), faced)
+    edge = owl_tail(mix(owl_blend(np.broadcast_to(hexc("e6d8b8"), base.shape), np.broadcast_to(hexc("463a32"), base.shape), dark), base, np.maximum(ring, faced)), f)
     mark = mix(hexc("3b2416"), hexc("dcdcd6"), ss(.55, .75, dark))
     pick = (r * 7.31) % 1                                          # separate from the shade, so spots stay scattered
-    spot = np.where(dark > .65, .75 * (pick < .16), .8 * (pick < .28) * (1 - ss(.2, .6, dark))) * (1 - ring)
+    spot = np.where(dark > .65, .75 * (pick < .16), .8 * (pick < .28) * (1 - ss(.2, .6, dark))) * (1 - ring) * (1 - faced)
     spot = spot * ss(-4.6, -3.0, f["x"])
     end = tail_tuft(f)                                             # tuft: brown shafts so it shows against the pale tail
     base = mix(base, hexc("a98f6a"), .45 * end * r)

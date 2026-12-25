@@ -1,11 +1,17 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
-
+// The ground: five painted layers, mixed by what kind of country it is and by which stands higher where they meet.
+uniform sampler2D litter : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D green : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D mud : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D sand : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D stone : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float wetness : hint_range(0.0, 1.0) = 0.0;
 uniform float detail_strength : hint_range(0.0, 1.0) = 0.85;
 
 varying vec3 world_pos;
 varying vec3 world_norm;
+varying vec4 kinds;      // litter, green, mud, sand; stone is what is left
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -17,74 +23,83 @@ float vnoise(vec2 p) {
 	vec2 i = floor(p);
 	vec2 f = fract(p);
 	vec2 u = f * f * (3.0 - 2.0 * f);
-	float a = hash21(i);
-	float b = hash21(i + vec2(1.0, 0.0));
-	float c = hash21(i + vec2(0.0, 1.0));
-	float d = hash21(i + vec2(1.0, 1.0));
-	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
-}
-
-vec3 srgb_to_linear(vec3 c) {
-	c = clamp(c, 0.0, 1.0);
-	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+	return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x), u.y);
 }
 
 void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	world_norm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	kinds = CUSTOM0;
+}
+
+// One layer. Far off a second, larger and turned copy hides the repeats.
+vec4 layer(sampler2D t, vec2 p, float size, vec2 dx, vec2 dy, float far) {
+	vec4 a = textureGrad(t, p / size, dx / size, dy / size);
+	if (far > 0.0) {
+		const mat2 R = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80));
+		float k = 1.0 / (size * 4.3);
+		a = mix(a, textureGrad(t, R * p * k + 0.37, R * dx * k, R * dy * k), far);
+	}
+	return a;
 }
 
 void fragment() {
-	vec3 base = srgb_to_linear(COLOR.rgb);
-	float dist = length(CAMERA_POSITION_WORLD - world_pos);
-	float micro_fade = 1.0 - smoothstep(4.0, 14.0, dist);
-	float mid_fade = 1.0 - smoothstep(26.0, 95.0, dist);
-
 	vec2 p = world_pos.xz;
-	// Rotated octaves eliminate axis-aligned grid artifacts while staying fast on integrated GPUs
-	const mat2 ROT1 = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80));
-	const mat2 ROT2 = mat2(vec2(-0.54, 0.84), vec2(-0.84, -0.54));
-	float n_macro = vnoise(p * 0.17);
-	float n_mid = vnoise(ROT1 * p * 0.92 + vec2(17.3, 9.1));
-	float n_micro = micro_fade > 0.01 ? vnoise(ROT2 * p * 5.2 + vec2(3.7, 21.4)) : 0.5;
+	vec2 dx = dFdx(p), dy = dFdy(p);
+	float dist = length(CAMERA_POSITION_WORLD - world_pos);
+	float big = vnoise(p * 0.11);
+	float mid = vnoise(p * 0.63 + 7.0);
+	float ragged = (vnoise(p * 1.9) - 0.5) * 0.30 + (mid - 0.5) * 0.45;
 
-	float slope = clamp(1.0 - world_norm.y, 0.0, 1.0);
-	float shade = 1.0
-		+ (n_macro - 0.5) * 0.15
-		+ (n_mid - 0.5) * 0.12 * mid_fade
-		+ (n_micro - 0.5) * 0.16 * micro_fade;
+	float steep = smoothstep(0.24, 0.52, 1.0 - world_norm.y + ragged * 0.12);
+	vec4 w = max(kinds + kinds * (1.0 - kinds) * ragged * vec4(3.0, -3.0, 2.0, -2.0), 0.0);
+	// patches: moss creeps over litter, bare earth shows through green
+	float patchy = smoothstep(0.50, 0.78, big * 0.6 + mid * 0.4);
+	float t = w.x * patchy * 0.75;
+	w.x -= t; w.y += t;
+	t = w.y * smoothstep(0.62, 0.80, 1.0 - big * 0.55 - mid * 0.35) * 0.55 * (1.0 - kinds.x);
+	w.y -= t; w.x += t;
+	// the water's edge is mud
+	float shore = 1.0 - smoothstep(0.10, 0.62, world_pos.y + ragged * 0.35);
+	w = mix(w, vec4(0.0, 0.0, 1.0 - kinds.w, kinds.w), shore);
+	float s5 = max(0.0, 1.0 - dot(w, vec4(1.0))) + steep;
+	w *= 1.0 - steep;
 
-	vec3 col = base * shade;
+	float far = smoothstep(5.0, 26.0, dist) * 0.62;
+	vec4 cs[5];
+	float ws[5] = { w.x, w.y, w.z, w.w, s5 };
+	cs[0] = w.x > 0.02 ? layer(litter, p, 2.4, dx, dy, far) : vec4(0.0);
+	cs[1] = w.y > 0.02 ? layer(green, p + 0.5, 2.1, dx, dy, far) : vec4(0.0);
+	cs[2] = w.z > 0.02 ? layer(mud, p, 3.4, dx, dy, far) : vec4(0.0);
+	cs[3] = w.w > 0.02 ? layer(sand, p, 3.0, dx, dy, far) : vec4(0.0);
+	cs[4] = s5 > 0.02 ? layer(stone, steep > 0.5 ? world_pos.xy * 0.7 + p * 0.5 : p, 4.2, dx, dy, far) : vec4(0.0);
+	float top = 0.0;
+	for (int i = 0; i < 5; i++) if (ws[i] > 0.02) top = max(top, ws[i] + cs[i].a * 0.55);
+	vec4 sum = vec4(0.0);
+	float all = 0.0;
+	for (int i = 0; i < 5; i++) if (ws[i] > 0.02) {
+		float k = max(0.0, ws[i] + cs[i].a * 0.55 - top + 0.22);
+		sum += cs[i] * k;
+		all += k;
+	}
+	sum /= max(all, 0.001);
+	vec3 col = sum.rgb * COLOR.rgb * (0.86 + 0.16 * big + 0.14 * mid);
 
-	// Subtle mossy micro-patches on flatter earth, rocky grit on steeper banks
-	vec3 moss_tint = vec3(0.11, 0.17, 0.06);
-	float moss_mask = smoothstep(0.54, 0.80, n_macro * 0.62 + n_mid * 0.38) * (1.0 - smoothstep(0.15, 0.45, slope)) * smoothstep(0.35, 1.8, world_pos.y);
-	col = mix(col, mix(col, moss_tint, 0.30), moss_mask * detail_strength);
-
-	vec3 rock_tint = vec3(0.17, 0.15, 0.12) * (0.88 + 0.24 * n_mid);
-	col = mix(col, rock_tint, smoothstep(0.28, 0.62, slope) * 0.55);
-
-	// Fast 2-tap close-range micro-normal perturbation (crisp at hatchling eye height)
-	if (micro_fade > 0.02 && detail_strength > 0.01) {
-		float eps = 0.09;
-		vec2 pm = ROT2 * p * 5.2 + vec2(3.7, 21.4);
-		float hx = vnoise(pm + vec2(eps * 5.2, 0.0));
-		float hz = vnoise(pm + vec2(0.0, eps * 5.2));
-		vec2 grad = vec2(hx - n_micro, hz - n_micro) / eps;
-		float bump = 0.09 * micro_fade * detail_strength;
-		vec3 perturbed = normalize(world_norm + vec3(-grad.x * bump, 0.0, -grad.y * bump));
-		NORMAL = normalize((VIEW_MATRIX * vec4(perturbed, 0.0)).xyz);
+	float near = (1.0 - smoothstep(6.0, 15.0, dist)) * detail_strength;
+	if (near > 0.01) {                                    // the height, turned into slopes
+		float h = sum.a * 0.030 * near;
+		vec3 vx = dFdx(VERTEX), vy = dFdy(VERTEX);
+		vec3 r1 = cross(vy, NORMAL), r2 = cross(NORMAL, vx);
+		float det = dot(vx, r1);
+		vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
+		NORMAL = normalize(max(abs(det), 1e-7) * NORMAL - g);
 	}
 
-	// Shoreline moisture band (y < 0.38) + rainfall wetness sheen
-	float shore_wet = 1.0 - smoothstep(0.02, 0.38, world_pos.y);
-	float rain_wet = wetness * 0.85 * smoothstep(-0.1, 0.35, world_norm.y) * (0.74 + 0.26 * n_macro);
-	float wet = clamp(max(shore_wet, rain_wet), 0.0, 1.0);
-
-	col *= mix(1.0, 0.56, wet);
-
-	ALBEDO = col;
-	ROUGHNESS = mix(0.93 - n_micro * 0.06 * micro_fade, 0.22 + (1.0 - n_mid) * 0.12, wet);
-	SPECULAR = mix(0.32, 0.68, wet);
-	METALLIC = 0.0;
+	float damp = 1.0 - smoothstep(0.02, 0.36, world_pos.y + ragged * 0.12);
+	float rain = wetness * 0.85 * (0.74 + 0.26 * big);
+	float wet = clamp(max(damp, rain), 0.0, 1.0);
+	float pool = wet * smoothstep(0.55, 0.30, sum.a) * 0.7;     // it lies in the low places
+	ALBEDO = col * mix(1.0, 0.52, wet);
+	ROUGHNESS = mix(0.94, mix(0.46, 0.14, pool), wet);
+	SPECULAR = mix(0.22, 0.55, wet);
 }

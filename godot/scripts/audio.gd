@@ -3,7 +3,7 @@ extends Node
 ## Synthesised Late Cretaceous Hell Creek soundscape: footsteps, rustling, combat, dinosaur vocals,
 ## tactile UI, living atmospheric beds (wind, rain, babbling river, distant valley calls, thunder)
 ## and primal tension heartbeat. Nothing is loaded from disk.
-## Each sound is lazily rendered on first play (3 takes, anti-repeat + pitch/gain micro-variation).
+## Each sound is rendered ahead on a side thread, or on first play if wanted sooner (3 takes, anti-repeat + pitch/gain micro-variation).
 ## Spatial placement: pan -1 (left) to 1 (right), vol 0 to 1, behind applies air-absorption muffling.
 
 const RATE := 22050
@@ -58,6 +58,34 @@ func _ready() -> void:
 	_apply_master()
 	_set_bus_vol("SFX", _sfx_vol)
 	_set_bus_vol("Ambience", _ambience_vol)
+	_maker = Thread.new()
+	_maker.start(_make_all.bind(get_script().new()), Thread.PRIORITY_LOW)
+
+# ---------------- every sound, made ahead ----------------
+## Working out a sound takes up to most of a second, so it is done on the side while the title is up, those the opening
+## needs first. One that is wanted before its turn is made on the spot.
+const KINDS: Array[String] = ["snap", "heart", "click", "rustle", "chirp", "stepTitan", "mother", "sniff", "croon", "stepMe", "ui_move", "ui_click",
+	"stepSmall", "stepMid", "stepBig", "bite", "hit", "hurt", "whoosh", "crunch", "tail", "claw", "dodge", "roar", "boom", "growl", "hiss", "snort",
+	"honk", "cry", "squeak", "pant", "stamp", "splash", "grow", "goal", "frogs", "crickets", "insects", "thunder"]
+var _maker: Thread
+var _stop := false
+
+func _make_all(bench: Node) -> void:   # a copy of this node does the work, so nothing here is shared with it
+	for kind in KINDS:
+		var takes: Array[AudioStreamWAV] = []
+		for i in TAKES:
+			if _stop: break
+			takes.append(bench._render(kind))
+		if _stop: break
+		_keep.call_deferred(kind, takes)
+	bench.free()
+
+func _keep(kind: String, takes: Array[AudioStreamWAV]) -> void:
+	if not _cache.has(kind): _cache[kind] = takes
+
+func _exit_tree() -> void:
+	_stop = true
+	if _maker and _maker.is_started(): _maker.wait_to_finish()
 
 func _setup_buses() -> void:
 	# Master mastering limiter so intense multi-dinosaur herd battles never clip or distort

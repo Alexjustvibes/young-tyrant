@@ -1,10 +1,14 @@
 """Paints the inside of the egg you hatch from: its blood vessels, and how it breaks.
 
-blender -b -P blender/scripts/build_egg_textures.py -- godot/assets/egg [preview folder]
+blender -b -P blender/scripts/build_egg_textures.py -- godot/assets/egg [goo]        (goo: only the breaks and the goo)
 Both pictures share one layout: straight ahead is the middle, up is up, right is right, and distance from the middle
 is 2 sin(angle / 2), out to HALF. godot/scripts/hatch.gd reads them.
-  inside.png  R vessels, G deep blurred vessels, B mottling
+  inside.png  R vessels, G a second net of them a little further back and softer, B mottling
+  depths.png  R great vessels far back and out of focus, G a haze of fine ones furthest of all, B folds in the membrane
   breaks.json where and when shell falls out, for the flying bits: [push, x, y, moment, size, 1 for a chunk]
+  goo.png     what seeps out of the broken membrane: R how thick, G when it gets there, A which push (see Goo)
+  goo.json    pours: ropes from the top edge of a hole to the bottom one [push, seconds, top x, y, bottom x, y, thickness, seconds it runs]
+              webs: strings right across [push, seconds, one end x, y, other end x, y, where it drops x, y, thickness, seconds it holds]
   breaks.png  R distance to the light (.5 = the edge, more = further into the shell), G when it opens, B distance to a hole
 """
 import json
@@ -172,7 +176,19 @@ class Vessels:
             self.grow(jit[i], a + self.rng.choice((-1, 1)) * self.rng.uniform(.40, .80), w * self.rng.uniform(.26, .50), 1)
 
 
+def through(keys, n=26):
+    """A smooth line through the given points."""
+    P = np.array([keys[0]] + keys + [keys[-1]], float)
+    pts = []
+    for i in range(1, len(P) - 2):
+        for u in np.linspace(0, 1, n, endpoint=False):
+            a, b, c, d = P[i - 1:i + 3]
+            pts.append(tuple(.5 * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - d) * u * u + (3 * b - a - 3 * c + d) * u ** 3)))
+    return pts
+
+
 def inside():
+    """Four depths of vessels. All are a little soft; the further back they lie, the more they blur, fade and swell."""
     v = Vessels(21)
     great = []
     # one great vessel across the top, one falling from it, others coming in from the edges
@@ -184,23 +200,52 @@ def inside():
     great.sort(key=lambda g: -g[1])
     for g in great:
         v.sprout(*g)
-    d = v.deep                                           # a few more, further back and out of focus
-    # A broad one wanders across low down. A thinner one drops from above, runs along with it a while, and slips out
-    # on its other side: they cross, but never as an X. The third is a short branch of the first.
+
+    # the second net: long bowed loops, and a crowd of fine branches off them
+    m = Vessels(58)
+    loops = [m.trunk(*t) for t in (
+        ([(-1.7, .12), (-1.15, .20), (-.80, -.04), (-.70, -.50), (-.30, -.78), (.20, -.76), (.62, -.52), (.72, -.20)], .015, .006),
+        ([(1.7, .30), (1.25, .16), (.98, .28), (.66, .22), (.20, .28), (-.02, .06), (-.08, -.22)], .014, .005),
+        ([(-.85, 1.7), (-.72, 1.20), (-.88, .84), (-.66, .40), (-.58, .16)], .012, .005),
+        ([(.66, 1.7), (.60, 1.18), (.74, .82), (.60, .62)], .011, .005),
+        ([(.88, -1.7), (.80, -1.22), (.98, -.90), (1.36, -.82), (1.7, -.94)], .012, .007),
+        ([(-1.7, -1.02), (-1.20, -.94), (-.86, -1.10), (-.62, -1.7)], .012, .007))]
+    for g in loops:
+        m.sprout(*g)
+
+    # great ones further back. A broad one wanders across low down. A thinner one drops from above, runs along with it
+    # a while, and slips out on its other side: they cross, but never as an X. The third is a short branch of the first.
+    d = v.deep
     for keys, w, wide, wave in (
             ([(-1.7, -.80), (-1.05, -.66), (-.60, -.28), (-.12, -.40), (.34, -.27), (.60, .14), (1.08, .30), (1.7, .12)], .023, .030, 6.1),
             ([(-.05, 1.7), (-.16, .85), (-.46, .36), (-.34, -.10), (.02, -.34), (.34, -.44), (.70, -.74), (1.25, -.66), (1.7, -1.0)], .011, .042, 9.7),
             ([(-.60, -.28), (-.78, .02), (-1.12, .10), (-1.7, .42)], .013, .024, 8.3)):
-        P = np.array([keys[0]] + keys + [keys[-1]], float)
-        pts = []
-        for i in range(1, len(P) - 2):
-            for u in np.linspace(0, 1, 20, endpoint=False):
-                a, b, c, e = P[i - 1:i + 3]
-                pts.append(tuple(.5 * (2 * b + (c - a) * u + (2 * a - 5 * b + 4 * c - e) * u * u + (3 * b - a - 3 * c + e) * u ** 3)))
-        v.draw(swung(pts, wide, wave, w * 90), w, w * .7, 1, d)
+        v.draw(swung(through(keys, 20), wide, wave, w * 90), w, w * .7, 1, d)
+
+    # furthest of all: trees of vessels reaching in from every side, no more than shadows
+    far = Vessels(77)
+    r = far.rng
+    for k in range(15):
+        a = k / 15 * 2 * math.pi + r.uniform(-.16, .16)
+        far.grow((1.62 * math.cos(a), 1.62 * math.sin(a)), a + math.pi + r.uniform(-.4, .4), r.uniform(.016, .026), 0)
+
     rs = np.random.RandomState(4)
-    m = sum(k * (lambda q: (q - q.mean()) / q.std())(blur(rs.randn(SIZE, SIZE), px)) for px, k in ((150, .55), (60, .3), (18, .15)))
-    return np.dstack([v.img, blur(d, 9), np.clip(.5 + .22 * m, 0, 1), np.ones_like(d)])
+    cloud = lambda q: (q - q.mean()) / q.std()
+    mott = sum(k * cloud(blur(rs.randn(SIZE, SIZE), px)) for px, k in ((150, .55), (60, .3), (18, .15)))
+    # faint creases where the membrane is slack: thin bright ridges of a stretched cloud
+    x, y = np.meshgrid(A, A)
+    warp = cloud(blur(rs.randn(SIZE, SIZE), 110))
+    fold = np.zeros((SIZE, SIZE))
+    for turn, wave, k in ((.35, 7.0, .6), (-.62, 11.0, .4)):
+        s = np.sin((x * math.cos(turn) + y * math.sin(turn)) * wave + warp * 2.1)
+        fold += k * np.clip(1 - np.abs(s) / .22, 0, 1) ** 2
+    fold *= np.clip(.5 + .5 * cloud(blur(rs.randn(SIZE, SIZE), 70)), 0, 1)
+
+    near = blur(v.img, 2) * .62 + blur(v.img, 5) * .46        # a soft core with a faint bloom round it
+    second = blur(m.img, 6) * 1.12
+    one = np.ones((SIZE, SIZE))
+    return (np.dstack([np.clip(near, 0, 1), np.clip(second, 0, 1), np.clip(.5 + .22 * mott, 0, 1), one]),
+            np.dstack([np.clip(blur(d, 13) * 1.1, 0, 1), np.clip(blur(far.img, 21) * 1.5, 0, 1), np.clip(blur(fold, 3), 0, 1), one]))
 
 
 # ---------- breaks ----------
@@ -333,12 +378,118 @@ def breaks():
     b.crack([(692, 550, 24), (720, 620, 8), (700, 690, 0)], .24, .66)
     b.crack([(584, 486, 18), (520, 512, 7), (478, 498, 9), (430, 530, 0)], .22, .66)
     code = lambda d: np.clip(.5 + d / (2 * REACH), 0, 1)
-    return np.dstack([code(b.d), b.t, code(b.hole), np.ones_like(b.d)]), sorted(b.bits, key=lambda q: q[3])
+    return np.dstack([code(b.d), b.t, code(b.hole), np.ones_like(b.d)]), sorted(b.bits, key=lambda q: q[3]), b
 
 
-def write(path, a):
-    img = bpy.data.images.new("out", a.shape[1], a.shape[0], alpha=False)
+# ---------- goo ----------
+class Goo:
+    """What the torn membrane lets go of. It wells up along every fresh edge, then runs down from the lowest places,
+    each run led by a bead. when: seconds from the start of its push, over LONG; whose: that push, over 4."""
+    LONG = 9.0
+
+    def __init__(self, b):
+        self.b, self.rng = b, random.Random(9)
+        self.h, self.when = np.zeros((SIZE, SIZE), "f"), np.ones((SIZE, SIZE), "f")
+        x, y = np.meshgrid(A, A)
+        far = np.array([np.hypot(x - a, y - c) for a, c in ((.65, .39), (-.59, -.23), (.63, -.46))])
+        self.whose = far.argmin(0).astype("f") + 1
+
+    def lay(self, w, h, push, sec):
+        own = self.welled[w] & (self.whose[w] == push) & (self.h[w] > .02)      # it grows out of its own rim as one body
+        k = (h + .5 * (h > .10) * self.welled[w] > self.h[w]) & ~(own & (h < self.h[w]))      # and passes over a later one unbroken
+        sec = np.where(own, np.minimum(sec, self.when[w] * self.LONG), sec)
+        self.welled[w] &= ~k | own
+        self.h[w] = np.where(k, h, self.h[w])
+        self.when[w] = np.where(k, np.clip(sec / self.LONG, 0, 1), self.when[w])
+        self.whose[w] = np.where(k, push, self.whose[w])
+
+    def well(self):
+        """A swollen rim on the broken edges, uneven, thickest below."""
+        b, rs = self.b, np.random.RandomState(12)
+        n = blur(rs.randn(SIZE, SIZE), 22)
+        n = n / n.std()
+        gap = np.abs(b.hole - .006)
+        band = .021 + .010 * np.clip(n, -1, 1.6)
+        h = np.clip(1 - gap / band, 0, 1) ** .6 * np.clip(.80 + .20 * n, .40, 1)
+        thin = np.clip(1 - np.abs(b.d - .001) / (.009 + .004 * np.clip(n, -1, 1.5)), 0, 1) ** .7 * .72 * (b.hole > .03)     # and a little in the cracks
+        h = np.maximum(h, thin)
+        push = np.floor(np.clip(b.t, 0, .999) * 3)
+        sec = (np.clip(b.t, 0, .999) * 3 - push) / .27 / 3 + .25 + .5 * np.clip(n + 1, 0, 2) / 2
+        k = h > .02
+        k &= b.t < 1
+        self.h, self.when = np.where(k, h, 0).astype("f"), np.where(k, np.clip(sec / self.LONG, 0, 1), 1).astype("f")
+        self.whose = np.where(k, push + 1, self.whose).astype("f")
+        self.welled = np.ones((SIZE, SIZE), bool)
+
+    def run(self, push, p, t0, long, size, took):
+        r, pts, x, y, lean = self.rng, [p], *p, 0.0
+        n = max(6, int(long / .012))
+        for i in range(n):
+            lean = lean * .88 + r.gauss(0, .10)
+            x, y = x + .012 * lean * .5 - x * .0010, y - .012
+            pts.append((x, y))
+        for i in range(n):
+            u = i / n
+            wide = size * (.32 + .75 * max(0, 1 - u * 9) ** 2 + .05 * math.sin(i * .7 + t0 * 9)) + .0012      # a fine trail
+            top = .86 if u < .97 else 1.0
+            w, d, k = capsule(pts[i], pts[i + 1], wide * 1.3)
+            sec = t0 + took * ((i + k) / n) ** 1.7
+            h = np.clip(1 - (d / wide) ** 2, 0, 1) ** .5 * top
+            self.lay(w, h, push, sec + .30 * (d / wide) ** 2)
+        x, y = pts[-1]                                            # the bead it ends in
+        w, d, _ = capsule((x, y + size * .5), (x, y), size)
+        self.lay(w, np.clip(1 - (d / (size * .80)) ** 2, 0, 1) ** .5, push, t0 + took + .1 * d / size)
+
+    def runs(self, push, spots):
+        for (x, y), t0, long, size, took in spots:
+            self.run(push, seen(x, y), t0, long, size, took)
+
+    def edge(self, p, way):
+        """From a place in a hole, that way to the shell, and a little on to it."""
+        hole = self.b.hole
+        for _ in range(500):
+            i = np.clip(((p + HALF) / (2 * HALF) * SIZE).astype(int), 0, SIZE - 1)
+            if hole[i[1], i[0]] > .008:
+                break
+            p = p + way * .003
+        return p
+
+    def pour(self, push, sec, p, thick, hold):
+        p = np.array(seen(*p))
+        return [push, sec, *(round(float(v), 4) for v in (*self.edge(p, np.array((0, 1.0))), *self.edge(p, np.array((0, -1.0))))), thick, hold]
+
+    def string(self, push, sec, a, b, thick, hold):
+        """A string from edge to edge of a hole, and the edge it will drop on to: straight below its middle."""
+        a, b, edge = np.array(seen(*a)), np.array(seen(*b)), self.edge
+        m, way = (a + b) / 2, (b - a) / np.hypot(*(b - a))
+        return [push, sec, *(round(float(v), 4) for v in (*edge(m, -way), *edge(m, way), *edge(m, np.array((0, -1.0))))), thick, hold]
+
+
+def goo(b):
+    g = Goo(b)
+    g.well()
+    g.runs(1, [((596, 100), .95, .34, .017, 3.4), ((660, 138), 1.05, .46, .023, 5.2), ((572, 124), 1.3, .22, .012, 3.0), ((700, 104), 1.2, .30, .015, 3.8),
+               ((744, 90), 1.5, .44, .018, 5.0), ((486, 188), 1.7, .20, .009, 3.2), ((705, 240), 1.6, .24, .011, 3.6)])
+    g.runs(2, [((262, 498), 1.2, .36, .022, 3.6), ((318, 412), 1.0, .52, .021, 4.6), ((348, 366), 1.1, .30, .014, 3.6), ((165, 420), 1.1, .46, .024, 4.4),
+               ((100, 440), 1.4, .30, .016, 4.0), ((212, 452), 1.5, .24, .015, 3.4), ((409, 402), 1.8, .22, .010, 3.4)])
+    g.runs(3, [((690, 564), 1.1, .30, .019, 3.2), ((640, 520), 1.0, .40, .020, 3.8), ((742, 520), 1.2, .32, .016, 3.4), ((575, 500), 1.3, .30, .014, 3.6),
+               ((602, 360), 1.5, .20, .010, 3.0)])
+    # moments count from the first blow: a hole is only open after a third to four fifths of the 1.23 seconds a push takes
+    webs = [g.string(*q) for q in (
+        (1, 1.05, (600, 70), (712, 60), .023, 1.5), (1, 1.35, (640, 0), (690, 10), .017, 2.2),
+        (2, 1.15, (120, 214), (232, 262), .022, 1.4), (2, 1.45, (170, 440), (320, 390), .026, 2.0),
+        (3, 1.15, (600, 478), (735, 500), .020, 1.7))]
+    pours = [g.pour(*q) for q in (
+        (1, 1.05, (628, 60), .043, 2.6), (1, 1.30, (690, 60), .032, 3.4),
+        (2, 1.10, (168, 340), .048, 3.0), (2, 1.35, (262, 400), .038, 2.4), (2, 1.60, (118, 400), .028, 3.6),
+        (3, 1.10, (690, 490), .036, 2.8), (3, 1.35, (622, 490), .027, 2.2))]
+    return np.dstack([np.clip(blur(g.h, 1) * 1.05, 0, 1), g.when, np.zeros_like(g.h), g.whose / 4]), { "pours": pours, "webs": webs }
+
+
+def write(path, a, alpha=False):
+    img = bpy.data.images.new("out", a.shape[1], a.shape[0], alpha=alpha)
     img.colorspace_settings.name = "Non-Color"
+    img.alpha_mode = "CHANNEL_PACKED"
     img.pixels.foreach_set(a.astype("f").ravel())
     img.filepath_raw, img.file_format = path, "PNG"
     img.save()
@@ -348,17 +499,13 @@ def write(path, a):
 if __name__ == "__main__":
     a = sys.argv[sys.argv.index("--") + 1:]
     os.makedirs(a[0], exist_ok=True)
-    i, (k, bits) = inside(), breaks()
-    with open(os.path.join(a[0], "breaks.json"), "w", newline="\n") as f:
-        json.dump(bits, f, separators=(",", ":"))
-    print("DONE bits", len(bits))
-    write(os.path.join(os.path.abspath(a[0]), "inside.png"), i)
-    write(os.path.join(os.path.abspath(a[0]), "breaks.png"), k)
-    if len(a) > 1:
-        s = slice(SIZE // 5, SIZE * 4 // 5)
-        amber, red = np.array((.93, .45, .10)), np.array((.72, .08, .13))
-        v = np.clip(i[s, s, :1] + .35 * i[s, s, 1:2], 0, 1)
-        pic = amber * (1 - v) + red * v
-        dark = np.repeat(np.clip((k[s, s, :1] - .5) * REACH * 2 / .0025 + .5, 0, 1), 3, 2)
-        both = np.concatenate([pic, dark], 1)
-        write(os.path.join(os.path.abspath(a[1]), "egg_preview.png"), np.dstack([both, np.ones(both.shape[:2])])[::1])
+    k, bits, b = breaks()
+    i, far = inside() if "goo" not in a[1:] else (None, None)
+    wet, strings = goo(b)
+    for name, rows in (("breaks", bits), ("goo", strings)):
+        with open(os.path.join(a[0], name + ".json"), "w", newline="\n") as f:
+            json.dump(rows, f, separators=(",", ":"))
+        print("DONE", name, len(rows))
+    for name, pic in (("inside", i), ("depths", far), ("breaks", k), ("goo", wet)):
+        if pic is not None:
+            write(os.path.join(os.path.abspath(a[0]), name + ".png"), pic, name == "goo")

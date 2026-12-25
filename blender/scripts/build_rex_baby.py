@@ -75,7 +75,7 @@ def skin(f):
     face = mix(face, hexc("80583a"), .55 * ss(.55, 1.0, f["ex"]) * ss(.45, .8, rel))          # a darker nose
     face = mix(face, hexc("c98f78"), .35 * (1 - ss(.15, .45, rel)))                            # pink under the chin
     c = mix(c, face, ss(-.10, .22, f["ex"]))
-    c = mix(c, hexc("5d4030"), .75 * (1 - ss(.10, .24, d)) * f["head"])
+    c = mix(c, hexc("6b4a32"), .22 * (1 - ss(.10, .24, d)) * f["head"])
     c = mix(c, hexc("6b4a32"), .45 * f["head"] * (1 - ss(.05, .13, abs(f["ez"] + .25 * f["ex"]))) * (1 - ss(-.5, -.1, f["ex"])))
     leg = mix(hexc("b08a5c"), hexc("7a5a3c"), 1 - ss(.1, .7, f["z"]))
     return mix(c, leg, f["leg"])
