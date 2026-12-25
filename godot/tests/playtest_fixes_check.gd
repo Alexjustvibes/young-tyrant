@@ -93,19 +93,35 @@ func _run() -> void:
 		"cuddle=%.2f nuzzle_t=%.2f" % [sib.cuddle - sim.time, p.nuzzle_t])
 	await frames(5)   # render at least 5 frames with RexRig + View camera nuzzle active (0 errors)
 
-	# ---- 4. Solid collisions: flora (rock/cycad/william), stumps/props, and animals ----
-	var found_rock_or_bush := false
+	# ---- 4. Solid collisions (thick plants, stumps/props, animals) + Climbable rocks & fallen logs ----
+	var found_thick_plant := false
+	var climbed_rock_or_log := false
+	var base_h := Callable(main.view, "height_at")
 	for ty in range(2, WorldGen.H - 2):
 		for tx in range(2, WorldGen.W - 2):
 			var b := sim.w.t[ty * WorldGen.W + tx]
-			if b != WorldGen.UPLAND and b != WorldGen.FLATS: continue
-			var hits := [0]
-			Flora.solid(b, tx, ty, sim.seed, func(_x: float, _y: float, _r: float) -> void: hits[0] += 1)
-			if hits[0] > 0:
-				found_rock_or_bush = true
-				break
-		if found_rock_or_bush: break
-	ok("Flora.solid emits collision circles for rocks and thick-based plants", found_rock_or_bush)
+			if not found_thick_plant and (b == WorldGen.FLATS or b == WorldGen.FERN):
+				var hits := [0]
+				Flora.solid(b, tx, ty, sim.seed, func(_x: float, _y: float, _r: float) -> void: hits[0] += 1)
+				if hits[0] > 0: found_thick_plant = true
+			if not climbed_rock_or_log and (b == WorldGen.UPLAND or b == WorldGen.FLATS or b == WorldGen.FOREST):
+				var l := Flora.log_at(b, tx, ty, sim.seed)
+				if not l.is_empty():
+					var pt := Flora.spot(tx, ty, 0)
+					var sy := Flora.surface_at(b, tx, ty, sim.seed, pt.x, pt.y, base_h)
+					if sy > main.view.height_at(pt.x, pt.y) + 0.15:
+						climbed_rock_or_log = true
+				elif b == WorldGen.UPLAND or b == WorldGen.FLATS:
+					for s in 3:
+						var pt := Flora.spot(tx, ty, s)
+						var sy := Flora.surface_at(b, tx, ty, sim.seed, pt.x, pt.y, base_h)
+						if sy > main.view.height_at(pt.x, pt.y) + 0.15:
+							climbed_rock_or_log = true
+							break
+			if found_thick_plant and climbed_rock_or_log: break
+		if found_thick_plant and climbed_rock_or_log: break
+	ok("Flora.solid keeps trees and thick-based plants solid", found_thick_plant)
+	ok("Rocks and fallen logs are climbable walkable surfaces via Flora.surface_at", climbed_rock_or_log)
 
 	# Solid animal collision: cannot walk through mother or sibling
 	var mom := sim.find_tag("mother")
@@ -114,10 +130,10 @@ func _run() -> void:
 	sim.bump()
 	ok("Player cannot stand inside solid animal body (pushed out of mother)", Sim.dist(p, mom) >= 4.0, "dist=%.2f" % Sim.dist(p, mom))
 
-	# Solid prop/stump collision: cannot stand inside Stage 0 skull/bones or Stage 3 stump
+	# Solid prop/stump collision: cannot stand inside Stage 0 skull/bones
 	var test_spot := sim.spots[0]
 	for s in sim.spots:
-		if String(s.kind) in ["bones", "skull", "beetle"]:
+		if String(s.kind) in ["bones", "skull"]:
 			test_spot = s
 			break
 	p.x = float(test_spot.x) + 0.2
@@ -125,6 +141,44 @@ func _run() -> void:
 	sim.bump()
 	ok("Player cannot stand inside solid landmark prop (%s)" % str(test_spot.kind), Vector2(p.x - float(test_spot.x), p.y - float(test_spot.y)).length() >= 2.5,
 		"dist=%.2f" % Vector2(p.x - float(test_spot.x), p.y - float(test_spot.y)).length())
+
+	# ---- 4b. Swimming energy drain, waterline camera & age-appropriate drowning ----
+	var deep_pt: Variant = null
+	for ty in range(4, WorldGen.H - 4):
+		for tx in range(4, WorldGen.W - 4):
+			var b := sim.w.t[ty * WorldGen.W + tx]
+			if b == WorldGen.SHALLOW or b == WorldGen.SWAMP:
+				var cx := (tx + 0.5) * WorldGen.T
+				var cy := (ty + 0.5) * WorldGen.T
+				if sim.water_depth_at(cx, cy) > 0.75:
+					deep_pt = Vector2(cx, cy)
+					break
+		if deep_pt != null: break
+	if deep_pt != null:
+		p.x = deep_pt.x; p.y = deep_pt.y; p.sta = 50.0; p.hp = 100.0; p.crouch = false
+		sim.F.stage = 0; p.growth = 2.0
+		var sta_before := p.sta
+		for i in 12:
+			sim.tick(0.05)
+		main.view.render(1.0, 0.05)
+		var swim_cam_y: float = main.view.cam.global_position.y
+		ok("Baby swimming in deep water drains energy and keeps camera above waterline", p.swimming and not p.drowning and p.sta < sta_before - 4.0 and swim_cam_y > 0.02,
+			"swim=%s sta=%.1f cam_y=%.3f" % [str(p.swimming), p.sta, swim_cam_y])
+		# Drain remaining energy -> baby drowns & submerges
+		p.sta = 0.0
+		var hp_before := p.hp
+		for i in 10:
+			sim.tick(0.05)
+		main.view.render(1.5, 0.05)
+		ok("Baby drowns and submerges when swimming energy runs out", p.drowning and p.submerged and p.hp < hp_before - 3.0 and p.cause == "drowned" and main.view.cam.global_position.y < -0.05,
+			"drown=%s sub=%s hp=%.1f cam_y=%.3f" % [str(p.drowning), str(p.submerged), p.hp, main.view.cam.global_position.y])
+		# Grown dinosaur standing upright in the same water does NOT drown
+		sim.F.stage = 2; p.growth = 60.0; p.sta = 0.0; p.hp = 100.0; p.crouch = false
+		sim.tick(0.05)
+		ok("Grown dinosaur standing upright in wading water does not drown", not p.swimming and not p.drowning and p.hp >= 99.9,
+			"swim=%s drown=%s hp=%.1f" % [str(p.swimming), str(p.drowning), p.hp])
+		# Reset back to baby
+		sim.F.stage = 0; p.growth = 2.0; p.sta = 100.0; p.hp = 100.0; p.swimming = false; p.submerged = false; p.drowning = false
 
 	# ---- 5. Tighter interaction ranges (especially water) ----
 	var ws: Variant = sim.water_spot
@@ -194,16 +248,22 @@ func _run() -> void:
 		str(nv.map(func(v): return "%s:%s" % [v.k, v.label])))
 	if sleep_act.is_valid():
 		sleep_act.call()
-		ok("go_sleep activates fast-forward sleep", p.asleep and sim.time_scale >= 30, "scale=%d" % sim.time_scale)
-		# Simulate sleeping through the night to dawn
-		var ticks := 0
-		while p.asleep and ticks < 400:
-			for _k in sim.time_scale:
-				if not p.asleep: break
-				sim.tick(0.033)
-			ticks += 1
-		ok("Sleeping through night wakes cleanly at morning on next day", not p.asleep and sim.frac() >= 0.21 and sim.frac() < 0.35 and sim.day() == 2,
-			"asleep=%s day=%d frac=%.3f ticks=%d" % [str(p.asleep), sim.day(), sim.frac(), ticks])
+		ok("go_sleep starts smooth lag-free sleep transition", p.asleep and sim.time_scale == 1, "asleep=%s scale=%d" % [str(p.asleep), sim.time_scale])
+		var yaw0 := p.yaw
+		var pitch0 := p.pitch
+		main._pad_look(Vector2(1.0, 1.0), 0.1)
+		ok("Head look is locked while asleep", is_equal_approx(p.yaw, yaw0) and is_equal_approx(p.pitch, pitch0))
+		# Render ~1.05s of sleep so eyelids close all the way to 1.0 (meeting in the middle)
+		var max_lid := 0.0
+		var frames_n := 0
+		while p.asleep and frames_n < 120:
+			sim.tick(0.033)
+			main.view.render(2.0 + frames_n * 0.033, 0.033)
+			max_lid = maxf(max_lid, main.view.lid_k)
+			frames_n += 1
+		ok("Eyelids close all the way to meet in the middle (lid_k == 1.0)", max_lid >= 0.999, "max_lid=%.3f" % max_lid)
+		ok("Sleeping through night wakes cleanly at morning on next day", not p.asleep and sim.frac() >= 0.22 and sim.frac() < 0.30 and sim.day() == 2,
+			"asleep=%s day=%d frac=%.3f frames=%d" % [str(p.asleep), sim.day(), sim.frac(), frames_n])
 
 	Story.clear_save(false)
 	print("ALL PASSED" if fails == 0 else "%d FAILED" % fails)

@@ -148,6 +148,28 @@ func near_water(x: float, y: float, r: int) -> bool:
 func in_water(x: float, y: float) -> bool:
 	var k: String = biome_at(x, y).k
 	return k == "shallow" or k == "swamp"
+func _tile_water_depth(tx: int, ty: int) -> float:
+	var X := clampi(tx, 0, W - 1)
+	var Y := clampi(ty, 0, H - 1)
+	var i := Y * W + X
+	var b := w.t[i]
+	if b == WorldGen.SEA: return 4.0
+	if b == WorldGen.DEEP: return 3.2
+	if b == WorldGen.SHALLOW or b == WorldGen.SWAMP: return 0.3 + w.depth[i] * 1.4
+	return 0.0
+## Interpolated water depth in metres at (x, y) (0.0 on dry land, >0 in water; matches View.heights).
+func water_depth_at(x: float, y: float) -> float:
+	var fx := clampf(x / T - 0.5, 0.0, W - 1.001)
+	var fy := clampf(y / T - 0.5, 0.0, H - 1.001)
+	var ix := int(fx)
+	var iy := int(fy)
+	var ax := fx - ix
+	var ay := fy - iy
+	var d00 := _tile_water_depth(ix, iy)
+	var d10 := _tile_water_depth(ix + 1, iy)
+	var d01 := _tile_water_depth(ix, iy + 1)
+	var d11 := _tile_water_depth(ix + 1, iy + 1)
+	return maxf(0.0, lerpf(lerpf(d00, d10, ax), lerpf(d01, d11, ax), ay))
 ## True only when standing in water or right at the shoreline edge (not 4-8 m back on dry land).
 func at_water_edge(x: float, y: float, max_dist: float = -1.0) -> bool:
 	if biome_at(x, y).drink: return true
@@ -735,7 +757,7 @@ func bump() -> void:
 		if st == 0:
 			for s in spots:
 				var k: String = String(s.kind)
-				var sr := 3.0 if k == "bones" else (2.5 if k == "skull" else (2.3 if k == "beetle" else 0.0))
+				var sr := 3.0 if k == "bones" else (2.5 if k == "skull" else 0.0)
 				if sr > 0.0: _push_circle(float(s.x), float(s.y), sr + pr)
 		# Solid live land animals and carcasses (capsule along spine so body shape is accurate)
 		for e in ents:
@@ -833,19 +855,24 @@ func update_player(dt: float) -> void:
 	p.turn_rate = lerpf(p.turn_rate, inst_turn, minf(1.0, dt * 10.0))
 	if p.tumble_cd > 0.0: p.tumble_cd = maxf(0.0, p.tumble_cd - dt)
 	if p.nuzzle_t > 0.0: p.nuzzle_t = maxf(0.0, p.nuzzle_t - dt)
-	if p.sleep_t > 0.0: p.sleep_t = maxf(0.0, p.sleep_t - dt)
+	if p.asleep:
+		p.sleep_t += dt
+		p.moving = false
+		p.sprint = false
+		p.swimming = false
+		p.submerged = false
+		p.drowning = false
+		p.vx = 0.0; p.vy = 0.0
+		p.mvx = 0.0; p.mvy = 0.0
+		if p.sleep_t >= 1.55:
+			_finish_sleep_to_morning()
+		return
 	var f := input_f
 	var s := input_s
 	if carry != null or p.busy != null or p.sniffing > time or p.tumble_t > 0.0:
 		f = 0; s = 0
 	var len := Vector2(f, s).length()
 	p.moving = len > 0.1
-	var is_morning := frac() >= 0.22 and frac() < 0.70
-	if p.asleep and ((p.moving and p.sleep_t <= 0.0) or is_morning):
-		wake()
-		if is_morning:
-			toast("Morning.")
-			ui.dawn(day())
 	var sprinting := p.moving and input_run and not p.winded and not p.crouch and not has("broken") and not p.meat and p.tumble_t <= 0.0
 	p.sprint = sprinting
 	var fx := cos(p.yaw)
@@ -924,13 +951,49 @@ func update_player(dt: float) -> void:
 	if carry == null:
 		bump()
 		round_eggs(p, .6)
-	# breath. Run or fight it down to nothing and you are exhausted until it is half back
-	var regen := (8.0 if p.moving else 13.0) * (0.5 if p.food < 15 else 1.0) * (0.6 if has("infection") or has("poison") else 1.0)
-	p.sta = clampf(p.sta + (-13.0 if sprinting else regen) * dt, 0, 100)
-	if p.sta <= 0.5 and not p.winded:
-		p.winded = true
-		ui.play("pant", 0, 1)
-	elif p.winded and p.sta > 50: p.winded = false
+	# Swimming, energy drain & drowning:
+	# Babies must swim when water is deep enough for their size (draining energy like sprinting, drowning if energy runs out).
+	# Once grown (Stage 1+), you only drown if literally under the water.
+	var wd := water_depth_at(p.x, p.y)
+	var stand_eye := Species.ALL.trex.sz * p_scale() * WorldGen.M * 0.30
+	var baby_deep := st == 0 and in_water(p.x, p.y) and wd > stand_eye * 0.85
+	var grown_under := st >= 1 and in_water(p.x, p.y) and wd > stand_eye * (0.58 if p.crouch else 1.02)
+	p.swimming = (baby_deep or grown_under) and carry == null
+	if p.swimming:
+		if st == 0 and not F.get("told_swim", false):
+			F.told_swim = true
+			toast("The water is deep — swimming drains your energy. Head back to shore!")
+		var swim_drain := 15.5 if p.moving else 10.0
+		p.sta = clampf(p.sta - swim_drain * dt, 0.0, 100.0)
+		if p.sta <= 0.5 and not p.winded:
+			p.winded = true
+			ui.play("pant", 0, 1)
+		if p.moving and chance(dt * 3.0):
+			ui.ripple(p.x, p.y, 0.9 + p_scale() * 1.6)
+		if p.sta <= 1.0:
+			p.drowning = true
+			p.submerged = true
+			hurt(15.0 * dt, "drowned")
+			p.drown_fx_t -= dt
+			if p.drown_fx_t <= 0.0:
+				p.drown_fx_t = 0.65
+				ui.play("splash", 0, 0.65)
+				ui.ripple(p.x, p.y, 1.4)
+				ui.burst(p.x, p.y, 0.05, { n = 6, color = "#cfe4e6", spread = 0.7, up = 0.9, size = 0.035 })
+				ui.rumble(0.25, 0.55, 160)
+		else:
+			p.drowning = false
+			p.submerged = grown_under
+	else:
+		p.drowning = false
+		p.submerged = false
+		# breath. Run or fight it down to nothing and you are exhausted until it is half back
+		var regen := (8.0 if p.moving else 13.0) * (0.5 if p.food < 15 else 1.0) * (0.6 if has("infection") or has("poison") else 1.0)
+		p.sta = clampf(p.sta + (-13.0 if sprinting else regen) * dt, 0, 100)
+		if p.sta <= 0.5 and not p.winded:
+			p.winded = true
+			ui.play("pant", 0, 1)
+		elif p.winded and p.sta > 50: p.winded = false
 	var slow := 0.35 if p.asleep else 1.0
 	var S: Dictionary = Rules.STAGE[st]
 	p.food = clampf(p.food - (HUNGER * S.hunger * (1.6 if sprinting else 1.0) * slow + (0.45 if has("poison") else 0.0)) * dt, 0, 100)
@@ -3713,8 +3776,8 @@ func can_sleep_now() -> bool:
 	return sleep_time and in_safe_nest() and not in_fight() and play_fight == null
 func go_sleep() -> void:
 	p.asleep = true
-	p.sleep_t = 0.45
-	time_scale = 36
+	p.sleep_t = 0.0
+	time_scale = 1
 	p.crouch = false
 	p.eating = null
 	p.drinking = false
@@ -3722,6 +3785,37 @@ func go_sleep() -> void:
 	var m := find_tag("mother")
 	if m != null and m.job == "pickup" and nest_tag():
 		m.job = "idle"
+func _finish_sleep_to_morning() -> void:
+	var f := frac()
+	var target_day := day() + (1 if f >= 0.22 else 0)
+	var target_time := float(target_day - 1) * DAY + DAY * 0.235
+	var slept := maxf(10.0, target_time - time)
+	time = target_time
+	night = false
+	var st := stage()
+	if st == 0 and nest_tag():
+		goal_add("night")
+	# Gentle overnight metabolism and rest recovery
+	var S: Dictionary = Rules.STAGE[st]
+	if p.food > 18.0: p.food = maxf(18.0, p.food - slept * HUNGER * float(S.hunger) * 0.14)
+	if p.water > 18.0: p.water = maxf(18.0, p.water - slept * THIRST * 0.14)
+	p.sta = 100.0
+	p.winded = false
+	for k: String in p.cond.keys():
+		p.cond[k] -= slept * 0.5
+		if p.cond[k] <= 0.0: end_cond(k)
+	if p.food > 15.0 and p.water > 15.0 and not has("infection") and not has("poison"):
+		p.hp = minf(100.0, p.hp + 28.0)
+	p.sleep_t = 0.0
+	wake()
+	var dnow := day()
+	if dnow != last_day:
+		last_day = dnow
+		if st == 0: Story.on_dawn(self, dnow)
+		else: toast("Day %d" % dnow)
+	else:
+		toast("Morning.")
+	ui.dawn(dnow)
 
 # =============== what you can do right now: the buttons that show up when you are close enough ===============
 func name_of(e: Ent) -> String:

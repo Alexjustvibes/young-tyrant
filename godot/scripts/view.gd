@@ -73,6 +73,8 @@ var _atk_kind := ""
 var _atk_t := 0.0
 var _atk_dur := 0.28
 var _wind_dir := Vector2(0.8, 0.6)
+var _cam_gy := 0.0
+var _cam_gy_ok := false
 
 func _ready() -> void:
 	cam = Camera3D.new()
@@ -173,12 +175,29 @@ static func lift(h: PackedFloat32Array, x: float, y: float) -> float:
 	var i := iy * W + ix
 	return lerpf(lerpf(h[i], h[i + 1], ax), lerpf(h[i + W], h[i + W + 1], ax), ay)
 
-## What something at this place stands on: the ground, or a nest built on it.
+## What something at this place stands on: the ground, a nest mound, or a climbable rock/fallen log.
 var mounds: Array[Node3D] = []
 func stand_at(x: float, y: float) -> float:
 	var h := height_at(x, y)
 	for m in mounds:
 		if is_instance_valid(m): h = maxf(h, Nest.top(m, Vector3(x * M, 0, y * M)))
+	if sim != null and sim.w != null:
+		var tx0 := floori(x / T)
+		var ty0 := floori(y / T)
+		var path: Dictionary = sim.scene.get("path", {})
+		var base_h := Callable(self, "height_at")
+		for ty in range(maxi(0, ty0 - 1), mini(H, ty0 + 2)):
+			for tx in range(maxi(0, tx0 - 1), mini(W, tx0 + 2)):
+				if path.has(Vector2i(tx, ty)): continue
+				var sy := Flora.surface_at(sim.w.t[ty * W + tx], tx, ty, sim.seed, x, y, base_h)
+				if sy > h: h = sy
+		if sim.stage() == 0:
+			for s in sim.spots:
+				if String(s.kind) == "beetle":
+					var d_m := Vector2(x - float(s.x), y - float(s.y)).length() * M
+					if d_m < 1.15:
+						var u := clampf(d_m / 1.15, 0.0, 1.0)
+						h = maxf(h, height_at(float(s.x), float(s.y)) + 0.36 * sqrt(maxf(0.0, 1.0 - u * u)))
 	return h
 
 ## Sets a nest down here, just high enough that no ground or grass comes up through its floor.
@@ -410,6 +429,7 @@ func build_scene() -> void:
 	flora = null
 	rain_mat = null
 	mote_mat = null
+	_cam_gy_ok = false
 	world = Node3D.new()
 	add_child(world)
 	_compute_heights()
@@ -1234,6 +1254,10 @@ func _scene_light(dt: float) -> void:
 	var dawn_mist := 0.0012 * warm if is_dawn else 0.0005 * warm
 	env.fog_density = lerpf(.0062, .0028, day01) + storm * .0046 + mist_k * .0014 + dawn_mist + (.0006 if sim.p.crouch else 0.0)
 	env.fog_sun_scatter = clampf((day01 * 0.28 + warm * 0.48) * (1.0 - storm * 0.78), 0.0, 0.72)
+	if sim.p != null and sim.p.submerged:
+		env.fog_light_color = Color("#184244").lerp(hor, 0.22)
+		env.fog_density = 0.042
+		env.fog_sun_scatter = 0.08
 
 	var az := f * TAU - PI / 2
 	var sd := Vector3(cos(az) * cos(asin(clampf(el, -1, 1))), el, .35).normalized()
@@ -1300,7 +1324,10 @@ func render(t: float, dt: float) -> void:
 		cam_dip += (-.82 - cam_dip) * minf(1, dt * 3)
 		sim.roll += (1.1 - sim.roll) * minf(1, dt * 9)
 	else:
-		lid_k += ((.86 if p.asleep else 0.0) - lid_k) * minf(1, dt * (1.5 if p.asleep else 3.0))
+		if p.asleep:
+			lid_k = minf(1.0, lid_k + dt * 1.25)
+		else:
+			lid_k = maxf(0.0, lid_k - dt * 1.65)
 	var tumble_arc := sin(clampf(1.0 - p.tumble_t / 0.72, 0.0, 1.0) * PI) if p.tumble_t > 0.0 else 0.0
 	var dip_to := -.3 if p.busy != null else -.45 if p.eating else -.6 if p.drinking else -.7 if p.asleep else 0.0
 	if tumble_arc > 0.0: dip_to = minf(dip_to, -0.56 * tumble_arc)
@@ -1308,8 +1335,21 @@ func render(t: float, dt: float) -> void:
 	var chew := sin(t * 9) * .03 if p.eating or p.drinking else 0.0
 	var bob_k := .016 if sim.stage() == 0 else .012
 	var eye := maxf(.09, eye0 * (.55 if p.crouch else 1.0) * (1 + cam_dip)) + (sin(p.bob) * Lm * bob_k if p.moving and not reduced else 0.0) - (Lm * .08 if p.sniffing > sim.time else 0.0)
-	var gy := stand_at(p.x, p.y)
-	var cp := Vector3(p.x * M, gy + eye + (maxf(0, -gy) * .6 if sim.in_water(p.x, p.y) else 0.0), p.y * M)
+	var raw_gy := stand_at(p.x, p.y)
+	if not _cam_gy_ok or absf(raw_gy - _cam_gy) > 3.5:
+		_cam_gy = raw_gy
+		_cam_gy_ok = true
+	else:
+		_cam_gy = lerpf(_cam_gy, raw_gy, 1.0 - exp(-dt * 12.0))
+	var gy := _cam_gy
+	var cam_y := gy + eye
+	if p.submerged:
+		cam_y = minf(-0.16, gy + eye) + (sin(t * 5.2) * 0.018 if not reduced else 0.0)
+	elif p.swimming:
+		cam_y = 0.085 + (sin(t * 4.6) * 0.024 if not reduced else 0.0)
+	elif sim.in_water(p.x, p.y):
+		cam_y = maxf(0.11, gy + eye)
+	var cp := Vector3(p.x * M, cam_y, p.y * M)
 	var held: Ent = sim.carry.by if sim.carry != null else null
 	held_k = minf(1, held_k + dt * 9) if held else 0.0
 	if held and held.view:

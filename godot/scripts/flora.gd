@@ -74,21 +74,15 @@ static func log_at(b: int, tx: int, ty: int, seed: int) -> Array:
 static func spot(tx: int, ty: int, s: int) -> Vector2:
 	return Vector2((tx + WorldGen.fhash(tx, ty * 3 + s, 11)) * T, (ty + WorldGen.fhash(tx * 7 + s, ty, 13)) * T)
 
-## Calls fn(x, y, radius) for everything solid on this tile: trees, fallen logs, thick-stemmed plants (cycads, williamsonias), and rocks.
+## Calls fn(x, y, radius) for everything impassable on this tile: trees, thick-stemmed plants (cycads, williamsonias), and sheer cliff boulders.
+## Climbable fallen logs and walkable rocks are handled by surface_at() so you can walk right up onto them.
 static func solid(b: int, tx: int, ty: int, seed: int, fn: Callable) -> void:
 	var t := tree_at(b, tx, ty, seed)
-	var l := log_at(b, tx, ty, seed) if t.is_empty() else []
 	if not t.is_empty():
 		var p := spot(tx, ty, 0)
 		fn.call(p.x, p.y, t[2])
-	elif not l.is_empty():
-		var p := spot(tx, ty, 0)
-		var yaw := float(l[1])
-		# Godot Basis(Vector3.UP, yaw) maps +X to (cos(yaw), 0, -sin(yaw))
-		var d := Vector2(cos(yaw), -sin(yaw)) * float(l[0]) * 1.12 / M
-		for k: float in [-2.2, -1.4, -0.6, 0.2, 1.0, 1.8, 2.5]:
-			fn.call(p.x + d.x * k, p.y + d.y * k, (.44 + (.24 if k > 1.8 else 0.0)) * float(l[0]) * 1.12 / M)
 	if b <= WorldGen.DEEP: return
+	var l := log_at(b, tx, ty, seed) if t.is_empty() else []
 	if b == WorldGen.FERN or b == WorldGen.FOREST:
 		var open := b == WorldGen.FERN
 		var drift := smoothstep(.34, .66, WorldGen.vnoise(tx / 3.1, ty / 3.1, seed + 61))
@@ -119,16 +113,8 @@ static func solid(b: int, tx: int, ty: int, seed: int, fn: Callable) -> void:
 					var p := spot(tx, ty, s)
 					var tall := 1.3 + r * .9
 					fn.call(p.x, p.y, 0.36 * (tall / 2.21) / M)
-				elif s == 1 and h < .08:
-					var p := spot(tx, ty, s)
-					var tall := .18 + r * r * .9
-					fn.call(p.x, p.y, maxf(0.24, 1.05 * tall) / M)
 			WorldGen.UPLAND:
-				if s < 2 and h < .13:
-					var p := spot(tx, ty, s)
-					var tall := .22 + r * r * r * 2.2
-					fn.call(p.x, p.y, maxf(0.26, 1.08 * tall) / M)
-				elif s == 0 and h < .15:
+				if s == 0 and h < .15 and not (s < 2 and h < .13):
 					var p := spot(tx, ty, s)
 					var tall := .7 + r * .4
 					fn.call(p.x, p.y, 0.34 * (tall / 1.58) / M)
@@ -137,11 +123,51 @@ static func solid(b: int, tx: int, ty: int, seed: int, fn: Callable) -> void:
 					var p := spot(tx, ty, s)
 					var tall := 1.8 + h * 5.0
 					fn.call(p.x, p.y, 1.08 * tall / M)
-			WorldGen.BEACH:
-				if s == 1 and h < .03:
-					var p := spot(tx, ty, s)
-					var tall := .2 + r * .5
-					fn.call(p.x, p.y, maxf(0.24, 1.05 * tall) / M)
+
+## Returns the walkable top height in metres (above terrain) of any climbable rock or fallen log on tile (tx, ty) at map point (x, y), or -999.0.
+static func surface_at(b: int, tx: int, ty: int, seed: int, x: float, y: float, base_h: Callable) -> float:
+	if b <= WorldGen.DEEP: return -999.0
+	var top := -999.0
+	var t := tree_at(b, tx, ty, seed)
+	var l := log_at(b, tx, ty, seed) if t.is_empty() else []
+	if not l.is_empty():
+		var p := spot(tx, ty, 0)
+		var yaw := float(l[1])
+		var k := float(l[0]) * 1.12
+		var rel := Vector2(x - p.x, y - p.y) * M
+		var ax := Vector2(cos(yaw), -sin(yaw))
+		var along := rel.dot(ax)
+		var perp := absf(rel.x * (-ax.y) + rel.y * ax.x)
+		var half_len := 2.65 * k
+		var rad := (0.42 + (0.14 if along > 1.6 * k else 0.0)) * k
+		if absf(along) <= half_len + 0.30 and perp <= rad + 0.28:
+			var len_fade := 1.0 - smoothstep(half_len - 0.25, half_len + 0.30, absf(along))
+			var u := clampf(perp / (rad + 0.28), 0.0, 1.0)
+			var arch := sqrt(maxf(0.0, 1.0 - u * u))
+			var slope_rise := clampf((along / maxf(0.1, half_len)) * 0.5 + 0.5, 0.0, 1.0) * 0.14 * k
+			var hy: float = base_h.call(p.x, p.y)
+			top = maxf(top, hy + (0.28 * k + rad * 0.85 * arch + slope_rise) * len_fade)
+	if b == WorldGen.FLATS or b == WorldGen.UPLAND or b == WorldGen.BEACH:
+		for s in 3:
+			var h := WorldGen.fhash(tx * 3 + s, ty, seed)
+			var r := WorldGen.fhash(tx + s * 13, ty * 3 + s, seed + 23)
+			var tall := 0.0
+			if b == WorldGen.FLATS and s == 1 and h < .08:
+				tall = .18 + r * r * .9
+			elif b == WorldGen.UPLAND and s < 2 and h < .13:
+				tall = .22 + r * r * r * 2.2
+			elif b == WorldGen.BEACH and s == 1 and h < .03:
+				tall = .2 + r * .5
+			if tall <= 0.0: continue
+			var p := spot(tx, ty, s)
+			var d_m := Vector2(x - p.x, y - p.y).length() * M
+			var rad_m := maxf(0.28, 1.08 * tall)
+			if d_m < rad_m * 1.12:
+				var u := clampf(d_m / (rad_m * 1.12), 0.0, 1.0)
+				var dome := sqrt(maxf(0.0, 1.0 - u * u))
+				var hy: float = base_h.call(p.x, p.y)
+				top = maxf(top, hy + tall * 0.72 * dome)
+	return top
 
 # ---------------- shapes and surfaces ----------------
 static func _load() -> void:

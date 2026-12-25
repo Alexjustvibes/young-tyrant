@@ -528,6 +528,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			if thief and thief.handing < 0:
 				thief.look(Vector2(mm.relative.x, -mm.relative.y) * .0018)
 				return
+			if sim.p.asleep: return
 			sim.p.yaw += mm.relative.x * .0025
 			sim.p.pitch = clampf(sim.p.pitch - mm.relative.y * .0025, -1.1, 1.1)
 	elif ev is InputEventMouseButton:
@@ -647,5 +648,6 @@ func _pad_look(st: Vector2, dt: float) -> void:
 	if thief and thief.handing < 0:
 		thief.look(Vector2(st.x, -st.y * .65 * (-1.0 if invert else 1.0)) * rate * .6 * dt)
 		return
+	if sim.p.asleep: return
 	sim.p.yaw += st.x * rate * dt
 	sim.p.pitch = clampf(sim.p.pitch - st.y * rate * .65 * dt * (-1.0 if invert else 1.0), -1.1, 1.1)

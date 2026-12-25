@@ -1457,6 +1457,18 @@ func _draw_center() -> void:
 	var p := sim.p
 	var reduced := _is_reduced()
 
+	# Underwater murky wash & drowning edge pulse
+	if p.submerged:
+		var pulse_u := 0.55 if reduced else (0.75 + 0.25 * sin(_ui_t * 4.5))
+		center.draw_rect(Rect2(Vector2.ZERO, vs), Color(0.06, 0.24, 0.25, 0.34 if p.drowning else 0.24))
+		if p.drowning:
+			var edge_col := Color(0.62, 0.08, 0.08, 0.32 * pulse_u)
+			var th := minf(vs.x, vs.y) * 0.09
+			center.draw_rect(Rect2(0.0, 0.0, vs.x, th), edge_col)
+			center.draw_rect(Rect2(0.0, vs.y - th, vs.x, th), edge_col)
+			center.draw_rect(Rect2(0.0, th, th, vs.y - th * 2.0), edge_col)
+			center.draw_rect(Rect2(vs.x - th, th, th, vs.y - th * 2.0), edge_col)
+
 	# Low-HP edge vignette
 	_draw_low_hp_vignette(vs, p.hp, reduced)
 	# Directional attack FX (jaws / headbutt / tail)
@@ -1467,9 +1479,9 @@ func _draw_center() -> void:
 	center.draw_circle(c, 2.0, Color(INK, 0.72))
 
 	# Stamina / breath ring
-	if p.sta < 99.0:
+	if p.sta < 99.0 or p.swimming:
 		center.draw_arc(c, 16.0, 0.0, TAU, 40, Color(0.02, 0.03, 0.02, 0.42), 4.0, true)
-		var col := Color("#ff8a6a") if p.winded or p.sta < 20.0 else Color(INK, 0.68)
+		var col := NEED_RED_HI if p.drowning else (Color("#ff8a6a") if p.winded or p.sta < 20.0 else Color(INK, 0.68))
 		center.draw_arc(c, 16.0, -PI * 0.5, -PI * 0.5 + TAU * clampf(p.sta / 100.0, 0.0, 1.0), 40, col, 2.6, true)
 
 	# Stalker directional edge cues (cue_dir)
@@ -1564,10 +1576,11 @@ func step(dt: float) -> void:
 	lid_t.visible = lids_on
 	lid_b.visible = lids_on
 	if lids_on:
-		lid_t.position = Vector2(0, (k - 1.0) * vs.y * 0.51)
-		lid_t.size = Vector2(vs.x, vs.y * 0.51)
-		lid_b.position = Vector2(0, vs.y - k * vs.y * 0.51)
-		lid_b.size = Vector2(vs.x, vs.y * 0.51)
+		var half_h := vs.y * 0.52
+		lid_t.position = Vector2(0, (k - 1.0) * half_h)
+		lid_t.size = Vector2(vs.x, half_h)
+		lid_b.position = Vector2(0, vs.y - k * half_h)
+		lid_b.size = Vector2(vs.x, half_h)
 	if _hud_peek_t > 0.0:
 		_hud_peek_t = maxf(0.0, _hud_peek_t - dt)
 	if _clock_peek_t > 0.0:
