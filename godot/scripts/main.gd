@@ -17,6 +17,7 @@ var view: View
 var hud: Hud
 var sfx: Sfx
 var light_debug: LightDebug = null
+var cinematic_debug: CinematicDebug = null
 var opening: Opening = null            # while the opening scene plays
 var seen_opening := false              # then it can be skipped from its first second, also in later sessions
 var thief: Thief = null                # while the egg thief is at the nest
@@ -100,6 +101,9 @@ func _ready() -> void:
 	light_debug = LightDebug.new()
 	add_child(light_debug)
 	light_debug.setup(self, view)
+	cinematic_debug = CinematicDebug.new()
+	add_child(cinematic_debug)
+	cinematic_debug.setup(self, view)
 	_apply_opts()
 	get_viewport().size_changed.connect(_on_resize)
 	_loading(_to_title)
@@ -440,7 +444,7 @@ func _process(delta: float) -> void:
 		if sim.mode != "title":
 			if (opening and opening.handing < 0) or (thief and thief.handing < 0): prompts = []
 			else: prompts = sim.verbs()
-			hud.refresh(prompts, sim.track_at() if prompts.is_empty() else "", pad_on, Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not (light_debug != null and light_debug.open))
+			hud.refresh(prompts, sim.track_at() if prompts.is_empty() else "", pad_on, Input.mouse_mode != Input.MOUSE_MODE_CAPTURED and not _any_debug_open())
 		sfx.ambience(sim.night, sim.raining(), sim.near_water(sim.p.x, sim.p.y, 3), .5 + sin(sim.wind * 3) * .5, .1)
 		sfx.set_tension(sim.danger_level() if sim.mode == "play" else 0.0, sim.mode == "play" and sim.p.hp < 32.0 and sim.p.hp > 0.0, sim.river_proximity(), .1)
 
@@ -498,6 +502,9 @@ func _call2() -> void:
 func _on_resize() -> void:
 	if hud.big_map: hud.fill_map()
 
+func _any_debug_open() -> bool:
+	return (light_debug != null and light_debug.open) or (cinematic_debug != null and cinematic_debug.open)
+
 # ---------------- keyboard and mouse ----------------
 func _unhandled_input(ev: InputEvent) -> void:
 	if ev is InputEventKey:
@@ -509,9 +516,14 @@ func _unhandled_input(ev: InputEvent) -> void:
 			if light_debug != null: light_debug.toggle()
 			get_viewport().set_input_as_handled()
 			return
+		if code == KEY_F4 or code == KEY_F9:
+			if cinematic_debug != null: cinematic_debug.toggle()
+			get_viewport().set_input_as_handled()
+			return
 		if code == KEY_ESCAPE or code == KEY_P:
-			if light_debug != null and light_debug.open:
-				light_debug.set_open(false)
+			if _any_debug_open():
+				if light_debug != null and light_debug.open: light_debug.set_open(false)
+				if cinematic_debug != null and cinematic_debug.open: cinematic_debug.set_open(false)
 				get_viewport().set_input_as_handled()
 				return
 			if sim.mode == "pause": resume()
@@ -530,7 +542,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			if code == KEY_M: toggle_map()
 			if code == KEY_C: hud.map_c = null
 			return
-		if light_debug != null and light_debug.open: return
+		if _any_debug_open(): return
 		match code:
 			KEY_E: interact()
 			KEY_X: carry()
@@ -548,7 +560,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_N: hud.nums.visible = not hud.nums.visible
 	elif ev is InputEventMouseMotion:
 		var mm := ev as InputEventMouseMotion
-		if light_debug != null and light_debug.open:
+		if _any_debug_open():
 			if Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT) and sim.mode == "play" and not sim.p.asleep:
 				sim.p.yaw += mm.relative.x * .0025
 				sim.p.pitch = clampf(sim.p.pitch - mm.relative.y * .0025, -1.1, 1.1)
@@ -566,7 +578,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 	elif ev is InputEventMouseButton:
 		var mb := ev as InputEventMouseButton
 		if not mb.pressed: return
-		if light_debug != null and light_debug.open: return
+		if _any_debug_open(): return
 		_set_pad(false)
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			if sim.mode in ["play", "hatch", "scene", "chapter"] and not hud.big_map: _capture()

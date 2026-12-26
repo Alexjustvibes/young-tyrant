@@ -476,6 +476,11 @@ func weather(wind: float, dir: Vector2, wet: float) -> void:
 		m.set_shader_parameter("wind_dir", dir)
 		m.set_shader_parameter("wetness", wet)
 
+func set_leaf_glow(mult: float) -> void:
+	var g := clampf(mult, 0.0, 3.0)
+	if _mats.has("leaf"): (_mats.leaf as ShaderMaterial).set_shader_parameter("glow", 0.38 * g)
+	if _mats.has("far"): (_mats.far as ShaderMaterial).set_shader_parameter("glow", 0.30 * g)
+
 ## Nothing grows within r metres of here any more (a nest stands on it).
 func clear(view: View, at: Vector2, r: float) -> void:
 	var gone := Transform3D(Basis().scaled(Vector3.ONE * .001), Vector3(at.x, -50, at.y))

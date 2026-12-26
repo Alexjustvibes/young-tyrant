@@ -207,6 +207,27 @@ static func _vmat(roughness: float = 0.85, both: bool = false, metallic: float =
 	_mats[k] = m
 	return m
 
+static var _cine_sig := ""
+
+## Live overrides from the F4 Cinematic Look-Dev panel for all procedural Hell Creek animals.
+static func apply_cinematic(skin_rim: float, rim_tint: float, skin_sss: float) -> void:
+	var sig := "%.2f|%.2f|%.2f|%d" % [skin_rim, rim_tint, skin_sss, _mats.size()]
+	if sig == _cine_sig: return
+	_cine_sig = sig
+	for key: String in _mats:
+		if not key.begins_with("v|"): continue
+		var raw: Variant = _mats[key]
+		if not (raw is StandardMaterial3D): continue
+		var m := raw as StandardMaterial3D
+		if m.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED: continue
+		if m.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or m.metallic >= 0.2: continue
+		m.rim_enabled = skin_rim > 0.005
+		m.rim = skin_rim * 0.86
+		m.rim_tint = rim_tint
+		if m.roughness > 0.5:
+			m.subsurf_scatter_enabled = skin_sss > 0.005
+			m.subsurf_scatter_strength = skin_sss * 0.55
+
 static func part(mesh: Mesh, m: Material, sx: float, sy: float, sz: float, x: float = 0, y: float = 0, z: float = 0, parent: Node3D = null) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh

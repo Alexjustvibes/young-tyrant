@@ -407,6 +407,32 @@ func _run() -> void:
 	ld.reset_to_cycle()
 	ld.set_open(false)
 
+	# ---- 9. Cinematic Look-Dev Studio Overlay (F4) + Moods + JSON Preset Save/Load ----
+	var cd: CinematicDebug = main.cinematic_debug
+	ok("CinematicDebug (F4) overlay is initialized and starts closed", cd != null and not cd.open and not cd.visible)
+	cd.set_open(true)
+	cd.apply_mood("misty_raptor")
+	main.view.render(5.2, 0.033)
+	ok("CinematicDebug mood preset applies live to grading, aerial perspective, DOF, and dino rim/SSS",
+		is_equal_approx(main.view.env.adjustment_contrast, 1.10)
+		and is_equal_approx(main.view.env.fog_aerial_perspective, 0.82)
+		and main.view.cam_attr.dof_blur_far_enabled
+		and is_equal_approx(main.view.cam_attr.dof_blur_far_distance, 9.0))
+	var c_json := cd.to_json()
+	ok("CinematicDebug exports clean JSON with rim, SSS, foliage, and DOF fields",
+		"feather_rim" in c_json and "skin_sss" in c_json and "canopy_dapple" in c_json and "dof_enabled" in c_json)
+	var c_saved := cd.save_preset("_test_cinema_preset")
+	cd.reset_defaults()
+	var c_loaded := cd.load_preset("_test_cinema_preset")
+	ok("CinematicDebug saves and reloads JSON preset cleanly",
+		c_saved != "" and c_loaded and is_equal_approx(float(cd.cfg.feather_rim), 1.45) and bool(cd.cfg.dof_enabled),
+		"saved=%s" % c_saved)
+	for path in cd._preset_paths("_test_cinema_preset"):
+		var abs_p := ProjectSettings.globalize_path(path)
+		if FileAccess.file_exists(abs_p): DirAccess.remove_absolute(abs_p)
+	cd.reset_defaults()
+	cd.set_open(false)
+
 	Story.clear_save(false)
 	print("ALL PASSED" if fails == 0 else "%d FAILED" % fails)
 	quit(fails)

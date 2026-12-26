@@ -187,6 +187,7 @@ static func _mat(kind: String, tint := Color.WHITE) -> StandardMaterial3D:
 	return m
 
 static var _wet_last := -1.0
+static var _cine_sig := ""
 
 ## Rain and swimming give dinosaur scales a glossy wet clearcoat sheen (without per-frame churn).
 static func set_wetness(wet: float) -> void:
@@ -203,7 +204,35 @@ static func set_wetness(wet: float) -> void:
 			m.clearcoat_roughness = lerpf(0.34, 0.10, w)
 		elif key.begins_with("feathers"):
 			m.roughness = lerpf(0.78, 0.50, w)
-			m.rim = lerpf(0.78, 0.56, w)
+
+## Live overrides from the F4 Cinematic Look-Dev panel (rim, SSS, feather backlight, wet sheen).
+static func apply_cinematic(skin_rim: float, feather_rim: float, rim_tint: float, skin_sss: float, feather_bl: float) -> void:
+	var sig := "%.2f|%.2f|%.2f|%.2f|%.2f|%d" % [skin_rim, feather_rim, rim_tint, skin_sss, feather_bl, _mats.size()]
+	if sig == _cine_sig: return
+	_cine_sig = sig
+	var bl_col := Color(0.96, 0.78, 0.48) * clampf(feather_bl, 0.0, 2.5)
+	for key: String in _mats:
+		var raw: Variant = _mats[key]
+		if not (raw is StandardMaterial3D): continue
+		var m := raw as StandardMaterial3D
+		if key.begins_with("skin_colour") or key.begins_with("chick_colour") or key.begins_with("youngster_colour"):
+			m.rim_enabled = skin_rim > 0.005
+			m.rim = skin_rim
+			m.rim_tint = rim_tint
+			m.subsurf_scatter_enabled = skin_sss > 0.005
+			m.subsurf_scatter_strength = skin_sss
+		elif key.begins_with("lids") or key.begins_with("feet") or key.begins_with("soft feet"):
+			m.rim_enabled = skin_rim > 0.005
+			m.rim = skin_rim * 0.72
+			m.rim_tint = rim_tint
+			m.subsurf_scatter_enabled = skin_sss > 0.005
+			m.subsurf_scatter_strength = skin_sss * 0.70
+		elif key.begins_with("feathers"):
+			m.rim_enabled = feather_rim > 0.005
+			m.rim = feather_rim
+			m.rim_tint = rim_tint
+			m.backlight_enabled = feather_bl > 0.01
+			m.backlight = bl_col
 
 ## L: body length in metres. o: { col, milky, scale }
 static func build(L: float, o: Dictionary) -> Node3D:

@@ -28,8 +28,10 @@ var reduced := false
 var quality := 1   # 0 = Balanced (no SSAO, shorter chunk draw), 1 = High (SSAO + full lush view)
 var trauma := 0.0
 var debug_light: Dictionary = {}
+var debug_cinema: Dictionary = {}
 
 var cam: Camera3D
+var cam_attr: CameraAttributesPractical
 var env: Environment
 var sky_mat: ProceduralSkyMaterial
 var sun: DirectionalLight3D
@@ -91,6 +93,12 @@ func _ready() -> void:
 	cam.fov = 75
 	cam.near = .05
 	cam.far = 700
+	cam_attr = CameraAttributesPractical.new()
+	cam_attr.dof_blur_far_enabled = false
+	cam_attr.dof_blur_far_distance = 14.0
+	cam_attr.dof_blur_far_transition = 18.0
+	cam_attr.dof_blur_amount = 0.08
+	cam.attributes = cam_attr
 	add_child(cam)
 	cam.current = true
 	RexRig.ready()   # loaded now, so the first one to walk into view does not cost a hitch
@@ -190,6 +198,25 @@ func set_quality(level: int) -> void:
 	if flora: flora.set_quality(self)
 	if terrain_mat:
 		terrain_mat.set_shader_parameter("detail_strength", 0.92 if quality >= 2 else (0.82 if quality == 1 else 0.50))
+
+func reset_cinematic_overrides() -> void:
+	if env:
+		env.adjustment_enabled = true
+		env.adjustment_brightness = 1.01
+		env.adjustment_contrast = 1.07
+		env.adjustment_saturation = 1.12
+		env.fog_aerial_perspective = 0.55
+	if sky_mat:
+		sky_mat.sky_energy_multiplier = 1.12
+	if cam_attr:
+		cam_attr.dof_blur_far_enabled = false
+		cam_attr.dof_blur_far_distance = 14.0
+		cam_attr.dof_blur_far_transition = 18.0
+		cam_attr.dof_blur_amount = 0.08
+	if flora:
+		flora.set_leaf_glow(1.0)
+	RexRig.apply_cinematic(0.42, 0.78, 0.60, 0.34, 1.0)
+	Models.apply_cinematic(0.42, 0.60, 0.34)
 
 func add_trauma(amount: float) -> void:
 	trauma = clampf(trauma + amount, 0.0, 1.0)
@@ -1408,6 +1435,46 @@ func _scene_light(dt: float) -> void:
 		env.tonemap_mode = LightDebug.TONEMAP_MODES[tm_idx]
 		env.tonemap_exposure = float(debug_light.get("tonemap_exposure", 1.08))
 		env.tonemap_white = float(debug_light.get("tonemap_white", 6.0))
+
+	# Live Cinematic Look-Dev Studio overrides (F4)
+	if debug_cinema.get("enabled", false):
+		env.adjustment_enabled = true
+		env.adjustment_contrast = float(debug_cinema.get("contrast", 1.07))
+		env.adjustment_saturation = float(debug_cinema.get("saturation", 1.12))
+		env.adjustment_brightness = float(debug_cinema.get("brightness", 1.01))
+		var sw := float(debug_cinema.get("sun_warmth", 0.0))
+		if absf(sw) > 0.005:
+			sun.light_color = sun.light_color.lerp(Color("#ff9b3d") if sw > 0.0 else Color("#c9e5ff"), absf(sw) * 0.75)
+		var st := float(debug_cinema.get("shadow_tint", 0.0))
+		if absf(st) > 0.005:
+			var sh_col := Color("#234f6e") if st < 0.0 else Color("#8a5d42")
+			env.ambient_light_color = env.ambient_light_color.lerp(sh_col, absf(st) * 0.65)
+			sky_mat.sky_top_color = sky_mat.sky_top_color.lerp(sh_col, absf(st) * 0.45)
+		var s_rim := float(debug_cinema.get("skin_rim", 0.42))
+		var f_rim := float(debug_cinema.get("feather_rim", 0.78))
+		var r_tint := float(debug_cinema.get("rim_tint", 0.60))
+		var s_sss := float(debug_cinema.get("skin_sss", 0.34))
+		var f_bl := float(debug_cinema.get("feather_backlight", 1.0))
+		RexRig.apply_cinematic(s_rim, f_rim, r_tint, s_sss, f_bl)
+		Models.apply_cinematic(s_rim, r_tint, s_sss)
+		if bool(debug_cinema.get("wet_override_on", false)):
+			var w_ov := clampf(float(debug_cinema.get("wet_scale_sheen", 0.2)), 0.0, 1.0)
+			RexRig.set_wetness(w_ov)
+			if terrain_mat: terrain_mat.set_shader_parameter("wetness", w_ov)
+			if flora: flora.weather(wind_pow, _wind_dir, w_ov)
+		if flora:
+			flora.set_leaf_glow(float(debug_cinema.get("fern_backlight", 1.0)))
+		if terrain_mat:
+			terrain_mat.set_shader_parameter("dapple_strength", float(debug_cinema.get("canopy_dapple", 0.42)))
+		env.fog_aerial_perspective = float(debug_cinema.get("aerial_perspective", 0.55))
+		env.fog_height_density = float(debug_cinema.get("height_fog", 0.06))
+		env.fog_sun_scatter = float(debug_cinema.get("sun_scatter", 0.52))
+		sky_mat.sky_energy_multiplier = float(debug_cinema.get("sky_energy", 1.12))
+		if cam_attr:
+			cam_attr.dof_blur_far_enabled = bool(debug_cinema.get("dof_enabled", false))
+			cam_attr.dof_blur_far_distance = float(debug_cinema.get("dof_distance", 14.0))
+			cam_attr.dof_blur_far_transition = float(debug_cinema.get("dof_transition", 18.0))
+			cam_attr.dof_blur_amount = float(debug_cinema.get("dof_amount", 0.08))
 
 func _ensure_player_view(s: float) -> void:
 	if world == null: return

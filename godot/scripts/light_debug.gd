@@ -69,8 +69,10 @@ func set_open(on: bool) -> void:
 		if not bool(cfg.enabled):
 			capture_from_scene(false)
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-		_set_status("F3 closes · Hold RMB in 3D view to orbit")
+		_set_status("F3 closes · F4 Look-Dev · Hold RMB to orbit")
 	else:
+		if game != null and game.has_method("_any_debug_open") and game._any_debug_open():
+			return
 		if game != null and game.has_method("_capture"):
 			game._capture()
 
