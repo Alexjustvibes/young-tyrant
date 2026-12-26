@@ -42,7 +42,7 @@ void fragment() {
 		vec3 g = sign(det) * (dFdx(h) * r1 + dFdy(h) * r2);
 		NORMAL = normalize(max(abs(det), 1e-7) * NORMAL - g);
 	}
-	ALBEDO = col * mix(1.0, 0.62, wetness);
-	ROUGHNESS = mix(0.92, 0.42, wetness);
-	SPECULAR = 0.25;
+	ALBEDO = col * mix(1.0, 0.58, wetness);
+	ROUGHNESS = mix(0.90, 0.34, wetness);
+	SPECULAR = mix(0.26, 0.52, wetness);
 }

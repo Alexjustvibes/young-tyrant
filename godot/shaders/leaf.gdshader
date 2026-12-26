@@ -34,9 +34,10 @@ void fragment() {
 	float grain = fract(52.9829189 * fract(dot(FRAGCOORD.xy, vec2(0.06711056, 0.00583715))));
 	if (a < 0.42 || (side > 0.0 ? grain >= show : grain < 1.0 - show)) discard;
 	if (!FRONT_FACING) NORMAL = -NORMAL;                // the normals are the crown's, not the card's
-	vec3 col = t.rgb * COLOR.rgb * shade * mix(1.0, 0.80, wetness);
+	vec3 col = t.rgb * COLOR.rgb * shade * mix(1.0, 0.78, wetness);
+	float fres = pow(1.0 - clamp(dot(normalize(NORMAL), VIEW), 0.0, 1.0), 3.0);
 	ALBEDO = col;
-	ROUGHNESS = mix(0.72, 0.34, wetness);
-	SPECULAR = mix(0.22, 0.5, wetness);
-	BACKLIGHT = col * vec3(1.05, 1.0, 0.45) * glow;
+	ROUGHNESS = mix(mix(0.68, 0.44, fres * 0.5), 0.24, wetness);
+	SPECULAR = mix(0.28, 0.58, wetness);
+	BACKLIGHT = col * vec3(1.18, 1.12, 0.42) * (glow * 1.42 + fres * 0.16);
 }

@@ -8,6 +8,7 @@ uniform sampler2D sand : source_color, filter_linear_mipmap_anisotropic, repeat_
 uniform sampler2D stone : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float wetness : hint_range(0.0, 1.0) = 0.0;
 uniform float detail_strength : hint_range(0.0, 1.0) = 0.85;
+uniform float dapple_strength : hint_range(0.0, 1.0) = 0.32;
 
 varying vec3 world_pos;
 varying vec3 world_norm;
@@ -95,11 +96,16 @@ void fragment() {
 		NORMAL = normalize(max(abs(det), 1e-7) * NORMAL - g);
 	}
 
-	float damp = 1.0 - smoothstep(0.02, 0.36, world_pos.y + ragged * 0.12);
+	float damp = 1.0 - smoothstep(0.02, 0.42, world_pos.y + ragged * 0.12);
 	float rain = wetness * 0.85 * (0.74 + 0.26 * big);
 	float wet = clamp(max(damp, rain), 0.0, 1.0);
-	float pool = wet * smoothstep(0.55, 0.30, sum.a) * 0.7;     // it lies in the low places
-	ALBEDO = col * mix(1.0, 0.52, wet);
-	ROUGHNESS = mix(0.94, mix(0.46, 0.14, pool), wet);
-	SPECULAR = mix(0.22, 0.55, wet);
+	float pool = wet * smoothstep(0.55, 0.28, sum.a) * 0.78;     // it lies in the low places
+	// Subtle dappled conifer canopy light pools on forested / fern floor
+	float canopy_mask = clamp(kinds.x + kinds.y * 0.65, 0.0, 1.0) * (1.0 - steep);
+	float dap_n = vnoise(p * 0.34 + vec2(TIME * 0.045, TIME * 0.028)) * 0.62 + vnoise(p * 0.92 - vec2(TIME * 0.06, -TIME * 0.04)) * 0.38;
+	float dap = mix(1.0 - 0.30 * dapple_strength, 1.0 + 0.14 * dapple_strength, smoothstep(0.36, 0.72, dap_n));
+	col *= mix(1.0, dap, canopy_mask * (1.0 - wet * 0.65));
+	ALBEDO = col * mix(1.0, 0.50, wet);
+	ROUGHNESS = mix(0.92, mix(0.40, 0.10, pool), wet);
+	SPECULAR = mix(0.24, 0.62, wet);
 }

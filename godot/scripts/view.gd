@@ -102,39 +102,64 @@ func _ready() -> void:
 	env.background_mode = Environment.BG_SKY
 	var sky := Sky.new()
 	sky_mat = ProceduralSkyMaterial.new()
-	sky_mat.sun_angle_max = 10.0
-	sky_mat.sun_curve = .12
+	sky_mat.sun_angle_max = 12.0
+	sky_mat.sun_curve = .10
+	sky_mat.sky_energy_multiplier = 1.12
+	sky_mat.ground_curve = 0.04
 	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
-	sky.radiance_size = Sky.RADIANCE_SIZE_32   # it only lights rough, flat-shaded things: detail here costs frames and shows nowhere
+	sky.radiance_size = Sky.RADIANCE_SIZE_128
 	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	env.ambient_light_sky_contribution = 0.78
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	env.adjustment_enabled = true
+	env.adjustment_brightness = 1.01
+	env.adjustment_contrast = 1.07
+	env.adjustment_saturation = 1.12
 	env.glow_enabled = true
-	env.glow_intensity = 0.35
-	env.glow_bloom = 0.08
-	env.glow_hdr_threshold = 1.05
+	env.glow_normalized = true
+	env.glow_intensity = 0.42
+	env.glow_bloom = 0.12
+	env.glow_hdr_threshold = 1.08
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_ADDITIVE
-	env.ssao_radius = 1.1
-	env.ssao_intensity = 1.15
-	env.ssao_power = 1.5
-	env.ssao_detail = 0.35
+	env.ssao_radius = 0.95
+	env.ssao_intensity = 1.35
+	env.ssao_power = 1.60
+	env.ssao_detail = 0.45
 	env.ssao_horizon = 0.06
-	env.ssao_sharpness = 0.98
-	env.ssao_light_affect = 0.25
+	env.ssao_sharpness = 0.96
+	env.ssao_light_affect = 0.18
+	env.ssil_radius = 4.2
+	env.ssil_intensity = 0.75
 	env.fog_enabled = true
 	env.fog_sky_affect = 0.0
-	env.fog_density = .004
-	env.fog_sun_scatter = 0.30
+	env.fog_density = .0036
+	env.fog_height = 5.5
+	env.fog_height_density = 0.06
+	env.fog_aerial_perspective = 0.55
+	env.fog_sun_scatter = 0.52
+	env.volumetric_fog_enabled = true
+	env.volumetric_fog_density = 0.011
+	env.volumetric_fog_anisotropy = 0.72
+	env.volumetric_fog_length = 95.0
+	env.volumetric_fog_detail_spread = 1.8
+	env.volumetric_fog_sky_affect = 0.18
+	env.volumetric_fog_gi_inject = 0.65
 	we.environment = env
 	add_child(we)
 	sun = DirectionalLight3D.new()
 	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL   # one shadow map: split ones cost a laptop a third of its frame
-	sun.directional_shadow_max_distance = 65
-	sun.shadow_bias = .04
-	sun.shadow_normal_bias = 1.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_split_1 = 0.08
+	sun.directional_shadow_split_2 = 0.24
+	sun.directional_shadow_split_3 = 0.54
+	sun.directional_shadow_blend_splits = true
+	sun.directional_shadow_max_distance = 110.0
+	sun.shadow_bias = .025
+	sun.shadow_normal_bias = 0.42
+	sun.shadow_blur = 1.25
 	add_child(sun)
 	moon = DirectionalLight3D.new()
 	moon.light_color = Color("#9db8ec")
@@ -146,12 +171,25 @@ func _ready() -> void:
 func set_quality(level: int) -> void:
 	quality = clampi(level, 0, 2)
 	if env:
-		env.ssao_enabled = quality >= 2
+		env.ssao_enabled = quality >= 1
+		env.ssil_enabled = quality >= 2
+		env.volumetric_fog_enabled = quality >= 1
 		env.glow_enabled = quality >= 1
+	if sun:
+		if quality >= 1:
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+			sun.directional_shadow_split_1 = 0.08
+			sun.directional_shadow_split_2 = 0.24
+			sun.directional_shadow_split_3 = 0.54
+			sun.directional_shadow_max_distance = 110.0
+		else:
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+			sun.directional_shadow_split_1 = 0.18
+			sun.directional_shadow_max_distance = 80.0
 	_chunk_dist = 250.0 if quality >= 2 else (225.0 if quality == 1 else 175.0)
 	if flora: flora.set_quality(self)
 	if terrain_mat:
-		terrain_mat.set_shader_parameter("detail_strength", 0.90 if quality >= 2 else (0.78 if quality == 1 else 0.45))
+		terrain_mat.set_shader_parameter("detail_strength", 0.92 if quality >= 2 else (0.82 if quality == 1 else 0.50))
 
 func add_trauma(amount: float) -> void:
 	trauma = clampf(trauma + amount, 0.0, 1.0)
@@ -1257,36 +1295,44 @@ func _scene_light(dt: float) -> void:
 	var want_mist := 1.0 if biome_now == WorldGen.SWAMP else (0.55 if biome_now == WorldGen.MUD or biome_now == WorldGen.SHALLOW else (0.28 if biome_now == WorldGen.FOREST else 0.0))
 	mist_k += (want_mist - mist_k) * minf(1, dt * .7)
 
-	# Dawn (misty amber) vs Noon (warm sunlit azure) vs Dusk (crimson-amber) vs Night (silvery indigo)
-	var warm_top := Color("#466488") if is_dawn else Color("#2f2348")
-	var warm_hor := Color("#f2b072") if is_dawn else Color("#df6d44")
-	var top := Color("#0a1428").lerp(Color("#3e7fc0"), day01).lerp(warm_top, warm * .62).lerp(Color("#44505b"), storm * .72 * (0.35 + 0.65 * day01))
-	var hor := Color("#1c2d48").lerp(Color("#d4e4da"), day01).lerp(warm_hor, warm * .82).lerp(Color("#768289"), storm * .72 * (0.35 + 0.65 * day01))
+	# Dawn (misty golden amber) vs Day (rich sunlit sky + cool shadows) vs Dusk (burnt amber-violet) vs Night (cool silvery indigo)
+	var warm_top := Color("#355678") if is_dawn else Color("#282246")
+	var warm_hor := Color("#f5b776") if is_dawn else Color("#e37346")
+	var top := Color("#081224").lerp(Color("#2d6da8"), day01).lerp(warm_top, warm * .68).lerp(Color("#3d4a54"), storm * .72 * (0.35 + 0.65 * day01))
+	var hor := Color("#16263f").lerp(Color("#c9ddd8"), day01).lerp(warm_hor, warm * .86).lerp(Color("#707d84"), storm * .72 * (0.35 + 0.65 * day01))
+	var g_bounce := Color("#0d1512").lerp(Color("#4c462e"), day01).lerp(Color("#6b4928"), warm * 0.55)
 	sky_mat.sky_top_color = top
 	sky_mat.sky_horizon_color = hor
-	sky_mat.ground_horizon_color = hor
-	sky_mat.ground_bottom_color = hor.darkened(.52)
+	sky_mat.ground_horizon_color = hor.lerp(g_bounce, 0.35)
+	sky_mat.ground_bottom_color = g_bounce
 
-	env.fog_light_color = hor.lerp(Color("#a9c0b4"), (.45 + mist_k * 0.25) * day01)
-	var dawn_mist := 0.0012 * warm if is_dawn else 0.0005 * warm
-	env.fog_density = lerpf(.0062, .0028, day01) + storm * .0046 + mist_k * .0014 + dawn_mist + (.0006 if sim.p.crouch else 0.0)
-	env.fog_sun_scatter = clampf((day01 * 0.28 + warm * 0.48) * (1.0 - storm * 0.78), 0.0, 0.72)
+	env.fog_light_color = hor.lerp(Color("#8fb2b0"), (.42 + mist_k * 0.28) * day01)
+	var dawn_mist := 0.0014 * warm if is_dawn else 0.0006 * warm
+	env.fog_density = lerpf(.0056, .0026, day01) + storm * .0048 + mist_k * .0016 + dawn_mist + (.0005 if sim.p.crouch else 0.0)
+	env.fog_height_density = lerpf(0.03, 0.09, clampf(mist_k * 0.65 + (warm if is_dawn else 0.0) * 0.5, 0.0, 1.0))
+	env.fog_sun_scatter = clampf((day01 * 0.44 + warm * 0.58) * (1.0 - storm * 0.78), 0.0, 0.85)
+	env.volumetric_fog_albedo = hor.lerp(Color("#d8e6de"), 0.35 * day01)
+	env.volumetric_fog_emission = Color("#121b1e").lerp(Color("#3b3424"), warm * 0.45) * day01 * 0.22
+	env.volumetric_fog_density = clampf((0.0065 + mist_k * 0.0085 + (0.0065 * warm if is_dawn else 0.003 * warm) + storm * 0.009) * (0.45 + 0.55 * day01), 0.003, 0.028)
+	env.volumetric_fog_anisotropy = lerpf(0.55, 0.78, clampf(warm * 0.65 + day01 * 0.35, 0.0, 1.0)) * (1.0 - storm * 0.55)
 	if sim.p != null and sim.p.submerged:
 		env.fog_light_color = Color("#184244").lerp(hor, 0.22)
 		env.fog_density = 0.042
 		env.fog_sun_scatter = 0.08
+		env.volumetric_fog_density = 0.004
 
 	var az := f * TAU - PI / 2
 	var sd := Vector3(cos(az) * cos(asin(clampf(el, -1, 1))), el, .35).normalized()
 	sun.look_at_from_position(Vector3.ZERO, -Vector3(sd.x, maxf(.1, sd.y), sd.z), Vector3.UP)
-	sun.light_energy = maxf(0, el) * 1.65 * (1.0 - storm * .68)
-	var warm_sun := Color("#ffd296") if is_dawn else Color("#ffab66")
-	sun.light_color = Color("#fff4dd").lerp(warm_sun, warm * 0.92)
+	var sun_k := pow(clampf(el, 0.0, 1.0), 0.72)
+	sun.light_energy = (sun_k * 2.35 + warm * 0.42) * (1.0 - storm * .70)
+	var warm_sun := Color("#ffca82") if is_dawn else Color("#ff9d56")
+	sun.light_color = Color("#fff2d4").lerp(warm_sun, warm * 0.94)
 	sun.visible = el > -.05
-	sky_mat.sun_curve = .12
+	sky_mat.sun_curve = .10
 
 	moon.look_at_from_position(Vector3.ZERO, Vector3(sd.x * 100, -80, sd.z * 100).normalized(), Vector3.UP)
-	moon.light_energy = night * .62 * (1.0 - storm * .6)
+	moon.light_energy = night * .72 * (1.0 - storm * .6)
 	var P := cam.global_position
 	if moon_disc:
 		moon_disc.position = P + Vector3(-sd.x * 480, maxf(65, -sd.y * 480), -sd.z * 480)
@@ -1294,8 +1340,10 @@ func _scene_light(dt: float) -> void:
 		(moon_disc.material_override as StandardMaterial3D).albedo_color.a = moon_a
 		moon_disc.visible = moon_a > 0.01
 
-	env.ambient_light_color = hor.lerp(Color("#8ca8de") if night > .5 else Color("#fffaf0"), .35)
-	env.ambient_light_energy = .44 + day01 * .62
+	# Split-temperature shadow fill: cool sky top + earthy ground bounce, lower ambient energy for real shadow drama
+	env.ambient_light_color = Color("#4d719c").lerp(Color("#9bb6c9"), day01).lerp(Color("#6b7da8"), night * 0.6)
+	env.ambient_light_energy = .38 + day01 * .34
+	env.ambient_light_sky_contribution = 0.78
 
 	# Stars stay completely hidden during dusk/day and fade in cleanly only after deep twilight (night > 0.58)
 	if stars:
@@ -1304,7 +1352,7 @@ func _scene_light(dt: float) -> void:
 		stars.visible = star_a > 0.005
 		stars.position = P
 
-	env.tonemap_exposure = lerpf(1.42, 1.06, day01)
+	env.tonemap_exposure = lerpf(1.32, 1.02, day01)
 
 	# Drive custom environment shaders smoothly from live weather & time-of-day
 	var wind_ang := sim.wind * 0.75 + 0.65
@@ -1317,7 +1365,10 @@ func _scene_light(dt: float) -> void:
 		water_mat.set_shader_parameter("wind_dir", _wind_dir)
 	if terrain_mat:
 		terrain_mat.set_shader_parameter("wetness", storm)
+		terrain_mat.set_shader_parameter("dapple_strength", clampf(day01 * (1.0 - storm * 0.85) * 0.42, 0.0, 0.45))
 	if flora: flora.weather(wind_pow, _wind_dir, storm)
+	var dino_wet := maxf(storm, 0.82 if (sim.p != null and (sim.p.swimming or sim.p.submerged)) else (0.35 if (sim.p != null and sim.in_water(sim.p.x, sim.p.y)) else 0.0))
+	RexRig.set_wetness(dino_wet)
 	if mote_mat and motes:
 		var firefly_mix := smoothstep(0.32, 0.76, night)
 		var lush_biome := 1.0 if biome_now in [WorldGen.FERN, WorldGen.FOREST, WorldGen.SWAMP] else (0.45 if biome_now in [WorldGen.FLATS, WorldGen.MUD] else 0.15)

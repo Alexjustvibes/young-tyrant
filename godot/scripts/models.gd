@@ -192,7 +192,17 @@ static func _vmat(roughness: float = 0.85, both: bool = false, metallic: float =
 	m.roughness = roughness
 	m.metallic = metallic
 	if both: m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	if unshaded: m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	if unshaded:
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	else:
+		m.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
+		if not alpha and metallic < 0.2:
+			m.rim_enabled = true
+			m.rim = 0.36
+			m.rim_tint = 0.55
+			if roughness > 0.5:
+				m.subsurf_scatter_enabled = true
+				m.subsurf_scatter_strength = 0.18
 	if alpha: m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_mats[k] = m
 	return m

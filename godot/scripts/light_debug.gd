@@ -26,28 +26,28 @@ var _syncing := false
 
 var cfg: Dictionary = {
 	enabled = false,
-	sun_pitch = 32.0,
+	sun_pitch = 26.0,
 	sun_yaw = -40.0,
-	sun_energy = 1.65,
-	shadow_blur = 1.0,
-	ambient_energy = 0.95,
-	ambient_sky = 0.35,
+	sun_energy = 2.35,
+	shadow_blur = 1.25,
+	ambient_energy = 0.70,
+	ambient_sky = 0.78,
 	glow_enabled = true,
-	glow_intensity = 0.35,
-	glow_bloom = 0.08,
-	glow_threshold = 1.05,
+	glow_intensity = 0.42,
+	glow_bloom = 0.12,
+	glow_threshold = 1.08,
 	fog_density = 0.0032,
-	vol_fog_enabled = false,
-	vol_fog_density = 0.015,
-	vol_fog_anisotropy = 0.45,
-	ssao_enabled = false,
-	ssao_radius = 1.1,
-	ssao_intensity = 1.15,
+	vol_fog_enabled = true,
+	vol_fog_density = 0.011,
+	vol_fog_anisotropy = 0.72,
+	ssao_enabled = true,
+	ssao_radius = 0.95,
+	ssao_intensity = 1.35,
 	ssil_enabled = false,
-	ssil_radius = 4.0,
-	ssil_intensity = 0.85,
+	ssil_radius = 4.2,
+	ssil_intensity = 0.75,
 	tonemap_mode = 3,   # AgX
-	tonemap_exposure = 1.08,
+	tonemap_exposure = 1.04,
 	tonemap_white = 6.0,
 }
 
@@ -383,12 +383,18 @@ func reset_to_cycle() -> void:
 	_push_to_view()
 	if view != null:
 		if view.env != null:
-			view.env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-			view.env.volumetric_fog_enabled = false
-			view.env.ssil_enabled = false
+			view.env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+			view.env.ambient_light_sky_contribution = 0.78
 			view.env.tonemap_mode = Environment.TONE_MAPPER_AGX
+			view.env.glow_intensity = 0.42
+			view.env.glow_bloom = 0.12
+			view.env.glow_hdr_threshold = 1.08
+			view.env.ssao_radius = 0.95
+			view.env.ssao_intensity = 1.35
+			view.env.ssil_radius = 4.2
+			view.env.ssil_intensity = 0.75
 		if view.sun != null:
-			view.sun.shadow_blur = 1.0
+			view.sun.shadow_blur = 1.25
 		view.set_quality(view.quality)
 	_sync_enable()
 	_set_status("Reset to dynamic day/night cycle")

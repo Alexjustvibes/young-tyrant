@@ -123,15 +123,31 @@ static func _mat(kind: String, tint := Color.WHITE) -> StandardMaterial3D:
 			m.albedo_texture = load(DIR + kind + ".png")
 			m.normal_enabled = true
 			m.normal_texture = load(DIR + "skin_normal.png")
-			m.roughness = .68
-			m.metallic_specular = .35
+			m.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
+			m.roughness = .64
+			m.metallic_specular = .40
+			m.rim_enabled = true
+			m.rim = .42
+			m.rim_tint = .55
+			m.subsurf_scatter_enabled = true
+			m.subsurf_scatter_strength = .34
+			m.clearcoat_enabled = true
+			m.clearcoat = .14
+			m.clearcoat_roughness = .34
 		"plain":
 			m.vertex_color_use_as_albedo = true
+			m.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
 			m.roughness = .45
+			m.rim_enabled = true
+			m.rim = .22
+			m.rim_tint = .50
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 		"eyes", "eyes_blind", "chick_eyes", "youngster_eyes":
 			m.albedo_texture = load(DIR + kind + ".png")
-			m.roughness = .15
+			m.roughness = .12
+			m.clearcoat_enabled = true
+			m.clearcoat = .65
+			m.clearcoat_roughness = .08
 		"lids", "feet", "soft feet":
 			var skin := "lids" if kind == "lids" else "feet"
 			m.albedo_texture = load(DIR + skin + "_colour.png")
@@ -139,17 +155,29 @@ static func _mat(kind: String, tint := Color.WHITE) -> StandardMaterial3D:
 			m.normal_enabled = true
 			m.normal_texture = load(DIR + skin + "_normal.png")
 			if kind == "soft feet": m.normal_scale = .5
+			m.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_DEPTH_PRE_PASS   # their outer edge melts into the skin round them
-			m.roughness = .66
-			m.metallic_specular = .35
+			m.roughness = .64
+			m.metallic_specular = .38
+			m.rim_enabled = true
+			m.rim = .30
+			m.rim_tint = .50
+			m.subsurf_scatter_enabled = true
+			m.subsurf_scatter_strength = .24
 		"feathers":
 			m.albedo_texture = load(DIR + "feathers.png")
 			m.vertex_color_use_as_albedo = true
 			m.normal_enabled = true
 			m.normal_texture = load(DIR + "feathers_normal.png")
-			m.normal_scale = .7
-			m.roughness = .85
-			m.metallic_specular = .25
+			m.normal_scale = .75
+			m.diffuse_mode = BaseMaterial3D.DIFFUSE_BURLEY
+			m.roughness = .78
+			m.metallic_specular = .32
+			m.rim_enabled = true
+			m.rim = .78
+			m.rim_tint = .68
+			m.backlight_enabled = true
+			m.backlight = Color(0.96, 0.78, 0.48)
 			m.cull_mode = BaseMaterial3D.CULL_DISABLED
 			m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
 			m.alpha_scissor_threshold = .4
@@ -157,6 +185,25 @@ static func _mat(kind: String, tint := Color.WHITE) -> StandardMaterial3D:
 			m.alpha_antialiasing_edge = .3
 	_mats[key] = m
 	return m
+
+static var _wet_last := -1.0
+
+## Rain and swimming give dinosaur scales a glossy wet clearcoat sheen (without per-frame churn).
+static func set_wetness(wet: float) -> void:
+	var w := clampf(wet, 0.0, 1.0)
+	if absf(w - _wet_last) < 0.02: return
+	_wet_last = w
+	for key: String in _mats:
+		var raw: Variant = _mats[key]
+		if not (raw is StandardMaterial3D): continue
+		var m := raw as StandardMaterial3D
+		if key.begins_with("skin_colour") or key.begins_with("chick_colour") or key.begins_with("youngster_colour"):
+			m.roughness = lerpf(0.64, 0.34, w)
+			m.clearcoat = lerpf(0.14, 0.68, w)
+			m.clearcoat_roughness = lerpf(0.34, 0.10, w)
+		elif key.begins_with("feathers"):
+			m.roughness = lerpf(0.78, 0.50, w)
+			m.rim = lerpf(0.78, 0.56, w)
 
 ## L: body length in metres. o: { col, milky, scale }
 static func build(L: float, o: Dictionary) -> Node3D:
