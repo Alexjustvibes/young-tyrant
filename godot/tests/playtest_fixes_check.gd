@@ -356,6 +356,57 @@ func _run() -> void:
 		ok("Sleeping through night wakes cleanly at morning on next day", not p.asleep and sim.frac() >= 0.22 and sim.frac() < 0.30 and sim.day() == 2,
 			"asleep=%s day=%d frac=%.3f frames=%d" % [str(p.asleep), sim.day(), sim.frac(), frames_n])
 
+	# ---- 8. Lighting & Environment Debug Overlay (F3) + JSON Preset Save/Load ----
+	var ld: LightDebug = main.light_debug
+	ok("LightDebug overlay is initialized and starts closed", ld != null and not ld.open and not ld.visible)
+	ld.set_open(true)
+	ld.from_dict({
+		sun_pitch_deg = 18.5,
+		sun_yaw_deg = 75.0,
+		sun_energy = 2.4,
+		shadow_blur = 2.5,
+		ambient_light_energy = 1.35,
+		ambient_light_sky_contribution = 0.65,
+		glow_enabled = true,
+		glow_intensity = 0.9,
+		glow_bloom = 0.25,
+		fog_density = 0.008,
+		volumetric_fog_enabled = true,
+		volumetric_fog_density = 0.032,
+		ssao_enabled = true,
+		ssao_intensity = 1.8,
+		ssil_enabled = true,
+		ssil_intensity = 1.1,
+		tonemap_mode = "Filmic",
+		tonemap_exposure = 1.45,
+	})
+	main.view.render(5.0, 0.033)
+	ok("LightDebug overrides apply live to DirectionalLight3D and WorldEnvironment",
+		is_equal_approx(main.view.sun.light_energy, 2.4)
+		and is_equal_approx(main.view.sun.shadow_blur, 2.5)
+		and is_equal_approx(main.view.env.ambient_light_energy, 1.35)
+		and is_equal_approx(main.view.env.glow_intensity, 0.9)
+		and main.view.env.volumetric_fog_enabled
+		and is_equal_approx(main.view.env.volumetric_fog_density, 0.032)
+		and main.view.env.ssao_enabled and main.view.env.ssil_enabled
+		and main.view.env.tonemap_mode == Environment.TONE_MAPPER_FILMIC
+		and is_equal_approx(main.view.env.tonemap_exposure, 1.45))
+	var copied_json := ld.to_json()
+	ok("LightDebug exports clean JSON with all lighting parameters",
+		"sun_pitch_deg" in copied_json and "volumetric_fog_density" in copied_json and "tonemap_exposure" in copied_json)
+	var saved_path := ld.save_preset("_test_light_preset")
+	ld.reset_to_cycle()
+	var loaded_ok := ld.load_preset("_test_light_preset")
+	ok("LightDebug saves and reloads JSON preset cleanly",
+		saved_path != "" and loaded_ok and is_equal_approx(float(ld.cfg.tonemap_exposure), 1.45) and bool(ld.cfg.vol_fog_enabled),
+		"saved=%s" % saved_path)
+	# Clean up temporary test preset file(s)
+	for path in ld._preset_paths("_test_light_preset"):
+		var abs_p := ProjectSettings.globalize_path(path)
+		if FileAccess.file_exists(abs_p): DirAccess.remove_absolute(abs_p)
+	ld.reset_to_cycle()
+	ld.set_open(false)
+
 	Story.clear_save(false)
 	print("ALL PASSED" if fails == 0 else "%d FAILED" % fails)
 	quit(fails)

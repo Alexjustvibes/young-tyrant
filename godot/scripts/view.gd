@@ -27,6 +27,7 @@ var play_sound: Callable = func(_k: String, _p: float, _v: float) -> void: pass
 var reduced := false
 var quality := 1   # 0 = Balanced (no SSAO, shorter chunk draw), 1 = High (SSAO + full lush view)
 var trauma := 0.0
+var debug_light: Dictionary = {}
 
 var cam: Camera3D
 var env: Environment
@@ -1325,6 +1326,37 @@ func _scene_light(dt: float) -> void:
 		mote_mat.set_shader_parameter("mote_alpha", ma)
 		mote_mat.set_shader_parameter("wind_dir", _wind_dir)
 		motes.visible = ma > 0.02
+
+	# Live Lighting & Environment Debug Overlay overrides (F3)
+	if debug_light.get("enabled", false):
+		var sp := deg_to_rad(float(debug_light.get("sun_pitch", 32.0)))
+		var sy := deg_to_rad(float(debug_light.get("sun_yaw", -40.0)))
+		var d_sun := Vector3(cos(sy) * cos(sp), sin(sp), sin(sy) * cos(sp)).normalized()
+		sun.look_at_from_position(Vector3.ZERO, -d_sun, Vector3.UP)
+		sun.visible = true
+		sun.light_energy = float(debug_light.get("sun_energy", sun.light_energy))
+		sun.shadow_blur = float(debug_light.get("shadow_blur", 1.0))
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY if float(debug_light.get("ambient_sky", 0.35)) > 0.01 else Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_energy = float(debug_light.get("ambient_energy", env.ambient_light_energy))
+		env.ambient_light_sky_contribution = float(debug_light.get("ambient_sky", 0.35))
+		env.glow_enabled = bool(debug_light.get("glow_enabled", true))
+		env.glow_intensity = float(debug_light.get("glow_intensity", 0.35))
+		env.glow_bloom = float(debug_light.get("glow_bloom", 0.08))
+		env.glow_hdr_threshold = float(debug_light.get("glow_threshold", 1.05))
+		env.fog_density = float(debug_light.get("fog_density", env.fog_density))
+		env.volumetric_fog_enabled = bool(debug_light.get("vol_fog_enabled", false))
+		env.volumetric_fog_density = float(debug_light.get("vol_fog_density", 0.015))
+		env.volumetric_fog_anisotropy = float(debug_light.get("vol_fog_anisotropy", 0.45))
+		env.ssao_enabled = bool(debug_light.get("ssao_enabled", false))
+		env.ssao_radius = float(debug_light.get("ssao_radius", 1.1))
+		env.ssao_intensity = float(debug_light.get("ssao_intensity", 1.15))
+		env.ssil_enabled = bool(debug_light.get("ssil_enabled", false))
+		env.ssil_radius = float(debug_light.get("ssil_radius", 4.0))
+		env.ssil_intensity = float(debug_light.get("ssil_intensity", 0.85))
+		var tm_idx := clampi(int(debug_light.get("tonemap_mode", 3)), 0, LightDebug.TONEMAP_MODES.size() - 1)
+		env.tonemap_mode = LightDebug.TONEMAP_MODES[tm_idx]
+		env.tonemap_exposure = float(debug_light.get("tonemap_exposure", 1.08))
+		env.tonemap_white = float(debug_light.get("tonemap_white", 6.0))
 
 func _ensure_player_view(s: float) -> void:
 	if world == null: return
