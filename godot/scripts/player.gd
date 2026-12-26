@@ -5,7 +5,8 @@ extends RefCounted
 var x := 0.0
 var y := 0.0
 var yaw := 0.0
-var pitch := -0.12
+var pitch := -0.18
+var third_person := true
 var hp := 100.0
 var food := 72.0
 var water := 84.0

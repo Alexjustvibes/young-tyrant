@@ -59,6 +59,14 @@ var ring_u: Array[Dictionary] = []
 var prints: Dictionary = {}   # kind -> MultiMeshInstance3D
 var places: Node3D
 var mouthful: Node3D
+var player_view: Node3D = null
+var player_rig: Models.Rig = null
+var _p_ent: Ent = null
+var _p_atk_seen := 0.0
+var _tp_blend := 0.0
+var _tp_pos := Vector3.ZERO
+var _tp_look := Vector3.ZERO
+var _tp_init := false
 var egg: Egg = null
 var lid_k := 0.0               # eyelids: 0 open, 1 shut
 var cam_dip := 0.0
@@ -430,6 +438,12 @@ func build_scene() -> void:
 	rain_mat = null
 	mote_mat = null
 	_cam_gy_ok = false
+	player_view = null
+	player_rig = null
+	_p_ent = null
+	_p_atk_seen = 0.0
+	_tp_blend = 0.0
+	_tp_init = false
 	world = Node3D.new()
 	add_child(world)
 	_compute_heights()
@@ -1310,6 +1324,79 @@ func _scene_light(dt: float) -> void:
 		mote_mat.set_shader_parameter("wind_dir", _wind_dir)
 		motes.visible = ma > 0.02
 
+func _ensure_player_view(s: float) -> void:
+	if world == null: return
+	if player_view != null and player_rig is RexRig and (player_rig as RexRig).outgrown(s, false):
+		player_view.queue_free()
+		player_view = null
+		player_rig = null
+	if player_view != null: return
+	var S: Dictionary = Species.ALL.trex
+	player_view = _build(S, { col = "#745c3e", pat = S.pat, milky = false, scale = s })
+	player_rig = player_view.get_meta("rig") if player_view.has_meta("rig") else null
+	if player_rig != null:
+		var u := Models.u_of(player_view)
+		if u.has("jaw") and u.jaw is Node3D:
+			var pr := Models.build_prey(S.sz * M * .12)
+			pr.position = Vector3(u.hl * .9, -u.hl * .25, 0)
+			pr.visible = false
+			(u.jaw as Node3D).add_child(pr)
+			player_rig.prey = pr
+	world.add_child(player_view)
+	if _p_ent == null:
+		_p_ent = Ent.new()
+		_p_ent.id = 999999
+		_p_ent.sp = "trex"
+		_p_ent.S = S
+		_p_ent.tag = "player"
+
+func _update_player_view(t: float, dt: float, body_y: float, tumble_arc: float, held: Ent) -> void:
+	var p := sim.p
+	var s := sim.p_scale()
+	var show_body := _tp_blend > 0.12 and sim.mode == "play" and egg == null
+	if not show_body:
+		if player_view: player_view.visible = false
+		return
+	_ensure_player_view(s)
+	if player_view == null: return
+	player_view.visible = true
+	_p_ent.x = p.x
+	_p_ent.y = p.y
+	_p_ent.dir = p.dir
+	_p_ent.scale = s
+	_p_ent.moving = (p.moving or p.swimming) and held == null and not p.asleep and p.tumble_t <= 0.0
+	_p_ent.running = p.sprint or p.swimming
+	_p_ent.creep = p.crouch
+	_p_ent.carrying = p.meat > 0.0
+	_p_ent.hurt_t = sim.last_hurt
+	_p_ent.act = "rest" if p.asleep else ("drink" if p.drinking else ("sniff" if p.sniffing > sim.time else ("feed" if p.eating != null else "")))
+	if p.nuzzle_t > 0.0:
+		_p_ent.cuddle = sim.time + p.nuzzle_t
+		_p_ent.nuzzle_start = sim.time - (p.nuzzle_dur - p.nuzzle_t)
+	else:
+		_p_ent.cuddle = 0.0
+	var rig := player_rig
+	var look_pt := Vector2(p.x + cos(p.yaw) * 14.0, p.y + sin(p.yaw) * 14.0)
+	if rig is RexRig:
+		var rex := rig as RexRig
+		if sim.last_atk_t > 0.0 and sim.last_atk_t != _p_atk_seen:
+			_p_atk_seen = sim.last_atk_t
+			var clip_n := "tail_swipe" if sim.last_atk_kind == "tail" else ("headbutt" if sim.last_atk_kind == "claw" else "bite")
+			rex._once(clip_n, 0.08, 1.25)
+		rex.drive(_p_ent, sim.time, look_pt, 0.0 if sim.mode == "pause" else dt)
+		var roll_e := rex.roll + (tumble_arc * 0.95 * p.tumble_dir if not reduced else 0.0)
+		var pitch_e := -tumble_arc * 0.25 if not reduced else 0.0
+		var pos := Vector3(p.x * M, body_y, p.y * M)
+		if held != null and held.view != null:
+			var u := Models.u_of(held.view)
+			var jaw: Node3D = u.jaw
+			pos = jaw.to_global(Vector3(u.hl * .78, -u.hh * .58, 0))
+		player_view.transform = Transform3D(Basis.from_euler(Vector3(roll_e, -p.dir, pitch_e)).scaled(Vector3.ONE * s), pos)
+		if rig.prey: rig.prey.visible = p.meat > 0.0
+	elif rig != null:
+		Models.pose_rig(rig, t, (2.0 if _p_ent.running else 1.0) if _p_ent.moving else 0.0, _p_ent.id, _rest9)
+		player_view.transform = Transform3D(Basis.from_euler(Vector3(0.0, -p.dir, 0.0)).scaled(Vector3.ONE * s), Vector3(p.x * M, body_y, p.y * M))
+
 # ---------------- each frame ----------------
 func render(t: float, dt: float) -> void:
 	var p := sim.p
@@ -1428,19 +1515,71 @@ func render(t: float, dt: float) -> void:
 	var look_dir := Vector3(cos(yaw_eff) * cpt, sin(pt), sin(yaw_eff) * cpt)
 	if absf(atk_fwd + nuz_fwd) > 0.0001:
 		cp += Vector3(cos(p.yaw), 0.0, sin(p.yaw)) * (atk_fwd + nuz_fwd)
-	cam.look_at_from_position(cp, cp + look_dir, Vector3.UP)
+
+	# Third-person RDR2 / Stray orbit camera + animated player Tyrannosaur body
+	var want_tp := 1.0 if (p.third_person and mode == "play" and egg == null) else 0.0
+	if want_tp == 0.0 and mode != "play":
+		_tp_blend = 0.0
+		_tp_init = false
+	else:
+		_tp_blend = lerpf(_tp_blend, want_tp, minf(1.0, dt * 5.0))
+		if absf(_tp_blend - want_tp) < 0.005: _tp_blend = want_tp
+	var body_y := gy
+	if p.submerged:
+		body_y = minf(-0.24, raw_gy)
+	elif p.swimming:
+		body_y = -Lm * 0.24 + (sin(t * 4.8) * 0.025 if not reduced else 0.0)
+	_update_player_view(t, dt, body_y, tumble_arc, held)
+
+	var fp_pos := cp
+	var fp_look := cp + look_dir
+	var final_pos := fp_pos
+	var final_look := fp_look
+	if _tp_blend > 0.001:
+		var tp_pitch := clampf(p.pitch + sh_pitch * 0.7, -0.58, 0.72)
+		var tp_fwd := Vector3(cos(yaw_eff) * cos(tp_pitch), sin(tp_pitch), sin(yaw_eff) * cos(tp_pitch))
+		var tp_right := Vector3(-sin(yaw_eff), 0.0, cos(yaw_eff))
+		var pivot := Vector3(p.x * M, body_y + Lm * (0.24 if p.crouch else 0.30), p.y * M)
+		if held != null and held.view != null:
+			var u := Models.u_of(held.view)
+			pivot = (u.jaw as Node3D).to_global(Vector3(u.hl * .78, -u.hh * .4, 0))
+		var base_dist := clampf(Lm * 1.65, 2.05, 12.2)
+		if held != null: base_dist = maxf(base_dist, 4.4)
+		elif p.sprint: base_dist *= 1.12
+		elif p.crouch or p.nuzzle_t > 0.0: base_dist *= 0.86
+		var want_pos := pivot - tp_fwd * base_dist + tp_right * (Lm * 0.14)
+		var cam_floor := stand_at(want_pos.x / M, want_pos.z / M) + 0.24
+		if not p.submerged:
+			cam_floor = maxf(cam_floor, 0.18)
+		else:
+			want_pos.y = minf(want_pos.y, -0.14)
+		if not p.submerged:
+			want_pos.y = maxf(want_pos.y, cam_floor)
+		var want_look := pivot + Vector3(cos(yaw_eff), 0.0, sin(yaw_eff)) * (Lm * 0.45) + Vector3.UP * (Lm * 0.04)
+		if not _tp_init or _tp_pos.distance_to(want_pos) > 12.0:
+			_tp_pos = want_pos
+			_tp_look = want_look
+			_tp_init = true
+		else:
+			var sk := 1.0 - exp(-dt * 12.0)
+			_tp_pos = _tp_pos.lerp(want_pos, sk)
+			_tp_look = _tp_look.lerp(want_look, sk)
+		final_pos = fp_pos.lerp(_tp_pos, _tp_blend)
+		final_look = fp_look.lerp(_tp_look, _tp_blend)
+	cam.look_at_from_position(final_pos, final_look, Vector3.UP)
 	var sway := sin(t * 5) * .012 if p.winded and not reduced else 0.0
-	var tot_roll := (sim.roll + sway + sh_roll + atk_roll + tumble_roll + waddle_roll + nuz_roll) if not reduced else (atk_roll + nuz_roll)
+	var fp_roll := (sim.roll + sway + sh_roll + atk_roll + tumble_roll + waddle_roll + nuz_roll) if not reduced else (atk_roll + nuz_roll)
+	var tot_roll := lerpf(fp_roll, sh_roll * 0.5, _tp_blend)
 	if absf(tot_roll) > 0.0001: cam.rotate_object_local(Vector3(0, 0, 1), tot_roll)
-	var want := 75.0 + (4.0 if p.sprint and not reduced else 0.0) - (sim.punch * 6.0 if not reduced else 0.0) + atk_fov
+	var want := 75.0 + (4.0 if p.sprint and not reduced else 0.0) - (sim.punch * 6.0 * (1.0 - _tp_blend * 0.65) if not reduced else 0.0) + atk_fov * (1.0 - _tp_blend * 0.5)
 	fov += (want - fov) * minf(1, dt * 14)
 	cam.fov = fov
 
-	for i in chunks.size(): chunks[i].visible = chunk_c[i].distance_to(Vector2(cp.x, cp.z)) < _chunk_dist
-	if flora: flora.follow(cp)
+	for i in chunks.size(): chunks[i].visible = chunk_c[i].distance_to(Vector2(final_pos.x, final_pos.z)) < _chunk_dist
+	if flora: flora.follow(final_pos)
 	var ev: Array[Node3D] = nest_view.get_meta("eggs")
 	for i in ev.size(): ev[i].visible = i < int(sim.F.get("eggs", 0))
-	mouthful.visible = p.meat > 0
+	mouthful.visible = p.meat > 0 and _tp_blend < 0.25
 	if p.meat > 0:
 		mouthful.position = Vector3(0, -.3, -.62)
 		mouthful.scale = Vector3.ONE * .62

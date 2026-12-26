@@ -22,6 +22,7 @@ var thief: Thief = null                # while the egg thief is at the nest
 var straight_there := false            # "thief" typed as the world seed: past the opening, to the choice
 var reduced := false
 var dynamic_hud := true
+var third_person := true
 var sound_off := false
 var master_vol := 100
 var amb_vol := 100
@@ -134,6 +135,7 @@ func on_new_life() -> void:
 	stop = 0.0
 	hud.clear_toasts()
 	hud.init_map()
+	sim.p.third_person = third_person
 	view.build_scene()
 	view.set_quality(quality)
 	_hide_overlays()
@@ -209,6 +211,7 @@ func _load_opts() -> void:
 		amb_vol = clampi(int(cf.get_value("sound", "ambience", 100)), 0, 100)
 		reduced = bool(cf.get_value("access", "reduced", false))
 		dynamic_hud = bool(cf.get_value("hud", "dynamic", true))
+		third_person = bool(cf.get_value("camera", "third_person", true))
 		seen_opening = bool(cf.get_value("story", "seen_opening", false))
 		quality = clampi(int(cf.get_value("video", "quality", 1)), 0, QUALITY_NAMES.size() - 1)
 
@@ -220,10 +223,13 @@ func _apply_opts() -> void:
 	if view:
 		view.reduced = reduced
 		view.set_quality(quality)
+	if sim and sim.p:
+		sim.p.third_person = third_person
 	if hud:
 		hud.set_options(sound_off, LOOK[look_speed][0], invert)
 		hud.set_extra_options(master_vol, amb_vol, reduced, QUALITY_NAMES[quality])
 		hud.set_hud_mode(dynamic_hud)
+		hud.set_camera_mode(third_person)
 
 func _save_opts() -> void:
 	var cf := ConfigFile.new()
@@ -234,6 +240,7 @@ func _save_opts() -> void:
 	cf.set_value("sound", "ambience", amb_vol)
 	cf.set_value("access", "reduced", reduced)
 	cf.set_value("hud", "dynamic", dynamic_hud)
+	cf.set_value("camera", "third_person", third_person)
 	cf.set_value("video", "quality", quality)
 	cf.set_value("story", "seen_opening", seen_opening)
 	cf.save("user://options.cfg")
@@ -261,6 +268,11 @@ func toggle_reduced() -> void:
 func toggle_dynamic_hud() -> void:
 	dynamic_hud = not dynamic_hud
 	_save_opts()
+func toggle_camera() -> void:
+	third_person = not third_person
+	_save_opts()
+	if sim and sim.mode == "play":
+		hud.toast("Third-person view" if third_person else "First-person view")
 func cycle_quality() -> void:
 	quality = (quality + 1) % QUALITY_NAMES.size()
 	_save_opts()
@@ -517,6 +529,7 @@ func _unhandled_input(ev: InputEvent) -> void:
 			KEY_V: _call()
 			KEY_B: _call2()
 			KEY_M: toggle_map()
+			KEY_TAB: toggle_camera()
 			KEY_H: hud.peek_hud(4.5)
 			KEY_N: hud.nums.visible = not hud.nums.visible
 	elif ev is InputEventMouseMotion:
@@ -633,7 +646,7 @@ func _poll_pad(dt: float) -> void:
 	if not down.circle: circle_t = 0
 	var press := { cross = interact, circle = circle, square = _sniff, triangle = _call,
 		r2 = func() -> void: _attack("bite"), r1 = func() -> void: _attack("claw"), l1 = func() -> void: _attack("tail"), down = _call2,
-		left = func() -> void: hud.peek_hud(4.5), right = carry, up = toggle_map, touchpad = toggle_map, create = toggle_map }
+		left = func() -> void: hud.peek_hud(4.5), right = carry, r3 = toggle_camera, up = toggle_map, touchpad = toggle_map, create = toggle_map }
 	for n: String in press:
 		if hit.call(n):
 			(press[n] as Callable).call()

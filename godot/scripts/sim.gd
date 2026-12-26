@@ -227,6 +227,10 @@ func size_of(o: Variant) -> float:
 	if o.sp == "carcass": return 4.0 + sqrt(o.max_meat) * 0.35
 	return o.S.sz * o.scale
 func rel_angle(e: Variant) -> float: return wrap_angle(ang_to(p, e) - p.yaw)
+func face_angle(e: Variant) -> float:
+	if p.third_person:
+		return minf(absf(wrap_angle(ang_to(p, e) - p.dir)), absf(rel_angle(e)))
+	return absf(rel_angle(e))
 func pan_for(e: Variant) -> Array:
 	var ra := rel_angle(e)
 	return [sin(ra), cos(ra) < -0.25]
@@ -517,6 +521,7 @@ func new_life(seed_value: int, world: WorldGen.World = null) -> void:
 	p.x = scene.me.x
 	p.y = scene.me.y
 	p.yaw = scene.yaw
+	p.dir = scene.yaw
 	F = { stage = 0, chapter = 0, sibs = 2, eggs = 3, bond = 0, goals = {}, claw = 0, home = null }
 	_vis_cache = visibility()
 	water_spot = find_spot(n.x, n.y, func(X: int, Y: int) -> bool: return land_t(X, Y) and beside_water_t(X, Y), 40)
@@ -552,10 +557,12 @@ func place_spots() -> void:
 	var used: Array[int] = []
 	for i in SPOTS.size():
 		var a := a0 + float(i) / SPOTS.size() * 6.28
-		var d := 130 + (i % 3) * 95 + rng.randf() * 40
+		# Keep the first two landmarks cozy inside the Day 1 Nest Glade for the sibling mini-outing
+		var d := (68.0 + i * 24.0 + rng.randf() * 22.0) if i < 2 else (135.0 + (i % 3) * 90.0 + rng.randf() * 40.0)
+		var min_dn := 46.0 if i < 2 else 90.0
 		var s: Variant = find_spot(n.x + cos(a) * d, n.y + sin(a) * d, func(X: int, Y: int) -> bool:
 			var dn := Vector2(X * T - n.x, Y * T - n.y).length()
-			return clearing(X, Y) and dn > 90 and dn < 460, 12)
+			return clearing(X, Y) and dn > min_dn and dn < 460, 12)
 		if s != null:
 			spots.append({ x = s.x, y = s.y, kind = SPOTS[i][0], text = SPOTS[i][1], done = false })
 			used.append(i)
@@ -891,8 +898,15 @@ func update_player(dt: float) -> void:
 		tvy = (fy * f + fx * s) / len * sp
 		p.vx = fx * f - fy * s
 		p.vy = fy * f + fx * s
+		if p.third_person:
+			var move_ang := atan2(p.vy, p.vx)
+			p.dir += wrap_angle(move_ang - p.dir) * minf(1.0, dt * (9.5 if st == 0 else 7.5))
+		else:
+			p.dir = p.yaw
 	else:
 		p.vx = 0; p.vy = 0
+		if not p.third_person:
+			p.dir = p.yaw
 	if p.tumble_t > 0.0:
 		p.tumble_t = maxf(0.0, p.tumble_t - dt)
 		var drag := maxf(0.0, 1.0 - dt * 4.5)
@@ -936,7 +950,8 @@ func update_player(dt: float) -> void:
 		var k := minf(p.lunge, dt)
 		var v := p_size() * 2.2 * k
 		p.lunge -= dt
-		_step(fx * v, fy * v)
+		var la := p.dir if p.third_person else p.yaw
+		_step(cos(la) * v, sin(la) * v)
 	if _bite_sweep_t > 0.0:
 		_bite_sweep_t -= dt
 		if p.lunge <= 0.0 or carry != null or mode != "play":
@@ -960,10 +975,8 @@ func update_player(dt: float) -> void:
 	var grown_under := st >= 1 and in_water(p.x, p.y) and wd > stand_eye * (0.58 if p.crouch else 1.02)
 	p.swimming = (baby_deep or grown_under) and carry == null
 	if p.swimming:
-		if st == 0 and not F.get("told_swim", false):
-			F.told_swim = true
-			toast("The water is deep — swimming drains your energy. Head back to shore!")
-		var swim_drain := 15.5 if p.moving else 10.0
+		# Short, tense swim window within the energy meter — drains faster than sprinting
+		var swim_drain := 28.0 if p.moving else 19.0
 		p.sta = clampf(p.sta - swim_drain * dt, 0.0, 100.0)
 		if p.sta <= 0.5 and not p.winded:
 			p.winded = true
@@ -1592,8 +1605,10 @@ func attack(kind: String) -> void:
 	p.eating = null
 	if p.meat: drop_meat()
 	if kind == "bite":
+		if p.third_person: p.dir = p.yaw
 		p.lunge = 0.16; punch = 1; ui.fx("jaws"); ui.play("bite", 0, 0.8)
 	if kind == "claw":
+		if p.third_person: p.dir = p.yaw
 		p.lunge = 0.14; punch = 0.8; ui.fx("butt"); ui.play("claw", 0, 0.85); ui.play("whoosh", 0, 0.45)
 	if kind == "tail":
 		roll = 0.16 * (-1 if chance(0.5) else 1)
@@ -1852,6 +1867,7 @@ func _start_nuzzle(e: Ent, dur: float = 2.2) -> void:
 	e.nuzzle_start = time
 	e.cuddle = time + dur
 	e.head_t = time + dur + 0.4
+	if p.third_person: p.dir = ang_to(p, e)
 	p.nuzzle_dur = 1.65
 	p.nuzzle_t = 1.65
 	p.nuzzle_dir = 1.0 if rel_angle(e) >= 0.0 else -1.0
@@ -2962,6 +2978,32 @@ func think_sib(e: Ent, dt: float, d: float) -> void:
 	if e.job == "eat":
 		kin_eat(e, dt)
 		return
+	if e.job == "guide":
+		if e.dpt == null:
+			e.job = "idle"
+			return
+		var gdest: Vector2 = e.dpt
+		var d_goal := Vector2(gdest.x - e.x, gdest.y - e.y).length()
+		var d_p_goal := Vector2(gdest.x - p.x, gdest.y - p.y).length()
+		if d_goal < 10.0:
+			e.moving = false
+			e.running = false
+			if d > 18.0:
+				face(e, p, dt, 4.0)
+				if chance(dt * 0.25): say("chirp", e, 0.85)
+			else:
+				e.act = "sniff"
+			return
+		# Wait and chirp back if the player falls behind so it genuinely leads you
+		if d > 28.0 and d_p_goal > d_goal + 10.0:
+			e.moving = false
+			e.running = false
+			face(e, p, dt, 4.5)
+			if chance(dt * 0.35): say("chirp", e, 0.85)
+			return
+		e.running = false
+		move_to(e, gdest.x, gdest.y, 6.4 + p.growth * 0.08, dt)
+		return
 	if e.job == "come":
 		if d < 16 + p_size(): e.job = "idle"
 		else:
@@ -3079,6 +3121,42 @@ func think_mother(e: Ent, dt: float, d: float) -> void:
 				e.next_job = "nest"
 				if d > 60 or not near_water(p.x, p.y, 4): e.job = "idle"
 			return
+		"guide_water":
+			if water_spot == null:
+				e.job = "idle"
+				return
+			var ws: Vector2 = water_spot
+			var dw := Vector2(ws.x - e.x, ws.y - e.y).length()
+			var dpw := Vector2(ws.x - p.x, ws.y - p.y).length()
+			if dw < 18.0:
+				e.moving = false
+				face(e, p, dt, 2.5)
+				return
+			if d > 44.0 and dpw > dw + 14.0:
+				e.moving = false
+				face(e, p, dt, 3.0)
+				if chance(dt * 0.22): say("mother", e, 0.75)
+				return
+			e.running = false
+			move_to(e, ws.x, ws.y, S.speed * 1.15, dt)
+			return
+		"guide_home":
+			var hx := n.x + 18.0
+			var hy := n.y - 10.0
+			var dh := Vector2(hx - e.x, hy - e.y).length()
+			var dph := Vector2(hx - p.x, hy - p.y).length()
+			if dh < 16.0:
+				e.moving = false
+				face(e, p, dt, 2.5)
+				return
+			if d > 48.0 and dph > dh + 14.0:
+				e.moving = false
+				face(e, p, dt, 3.0)
+				if chance(dt * 0.22): say("mother", e, 0.75)
+				return
+			e.running = false
+			move_to(e, hx, hy, S.speed * 1.15, dt)
+			return
 		"fetch":
 			hunt(e, dt)
 			return
@@ -3097,14 +3175,16 @@ func think_mother(e: Ent, dt: float, d: float) -> void:
 				toast("Your mother has brought food to the nest.")
 				say("mother", e, 1)
 			return
-	if time > e.fed_t - (45.0 if e.begged or p.food < 40 else 0.0) and not night and not raining():
+	var day1_guiding := Story._day1_active(self)
+	if not day1_guiding and time > e.fed_t - (45.0 if e.begged or p.food < 40 else 0.0) and not night and not raining():
 		var left := near_carcass(n, 120)   # no need while there is plenty left
 		if left != null and left.meat > 45 and time < e.fed_t + 60:
 			mom_life(e, dt, d)
 			return
 		start_fetch(e)
 		return
-	if d > (ROAM_NIGHT if night else ROAM) and time > e.retr_t and d < 1400:
+	var roam_lim := ROAM_NIGHT if night else Story.day1_roam_limit(self)
+	if d > roam_lim and dist(p, n) > roam_lim and time > e.retr_t and d < 1400:
 		e.job = "pickup"
 		e.next_job = "nest"
 		e.retr_t = time + 40
@@ -3854,8 +3934,8 @@ func verbs() -> Array[Dictionary]:
 		var base_r := reach(e) if (hostile or e.sp == "carcass" and p.eating == e) else interact_reach(e)
 		var r := base_r * (1.2 if e.sp != "carcass" and size_of(e) < 6 else 1.0) + (50.0 if hostile else 10.0 if Rules.WARY.has(e.sp) and not kin(e) else 0.0)
 		if d > r: continue
-		var a := absf(rel_angle(e))
-		if a > 0.72 and d > 6.0: continue
+		var a := face_angle(e)
+		if a > (1.05 if p.third_person else 0.72) and d > 6.0: continue
 		var s := d + a * 26 - (20.0 if hostile else 0.0)
 		if e == look_e: keep = s
 		if s < bs:
@@ -3998,6 +4078,7 @@ func _hungriest_sib_near(at: Ent, r: float) -> Ent:
 func _share_food(c: Ent, sib: Ent) -> void:
 	if sib == null or sib.dead or c == null or c.dead: return
 	p.eating = null
+	F.day1_meal_done = true
 	sib.job = "eat"
 	sib.meal = c
 	sib.share_thanks = true
@@ -4462,6 +4543,7 @@ func tick(dt: float) -> void:
 		else: toast("Day %d" % dnow)
 		ui.dawn(dnow)
 	update_player(dt)
+	Story.step_day1(self, dt)
 	_vis_cache = visibility()
 	_busy_targets.clear()
 	var n_ents := ents.size()

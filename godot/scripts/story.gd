@@ -48,6 +48,12 @@ static func on_dawn(sim: Sim, day_num: int) -> void:
 	var prev_day := int(sim.F.get("story_day", 1))
 	if day_num <= prev_day: return
 	sim.F.story_day = day_num
+	if day_num >= 2 and String(sim.F.get("day1_beat", "")) != "done":
+		sim.F.day1_beat = "done"
+		var m := sim.find_tag("mother")
+		if m != null and (m.job == "guide_water" or m.job == "guide_home"): m.job = "idle"
+		for s in sim.all_tag("sibling"):
+			if s.job == "guide": s.job = "idle"
 	if sim.stage() != 0: return
 	# Subtle morning growth across Act I so you physically feel yourself steadying each day
 	var idx := clampi(day_num, 1, BABY_DAWN_GROWTH.size() - 1)
@@ -81,6 +87,212 @@ static func on_dawn(sim: Sim, day_num: int) -> void:
 				sim.F.act1_done = true
 				sim.p.grow_to = Rules.STAGE[0].to
 
+# ---------------- Day 1 Guided Nest Glade Beats ----------------
+static func _day1_active(sim: Sim) -> bool:
+	if sim == null or sim.F.is_empty() or sim.stage() != 0 or sim.day() != 1 or sim.mode != "play": return false
+	if not sim.F.has("out_t"): return false
+	if String(sim.F.get("day1_beat", "")) == "done": return false
+	if sim.F.has("thief") or sim.F.has("thief_at"): return false
+	# Yield immediately if the Egg Thief test/event is imminent
+	if sim.time - float(sim.F.get("out_t", sim.time)) > Thief.WAITS - 35.0: return false
+	return true
+
+static func day1_roam_limit(sim: Sim) -> float:
+	if not _day1_active(sim): return Sim.ROAM
+	var beat := String(sim.F.get("day1_beat", "settle"))
+	var n := sim.nest_pos()
+	match beat:
+		"settle", "first_meal": return 135.0
+		"sibling_outing":
+			var si := int(sim.F.get("day1_spot", -1))
+			if si >= 0 and si < sim.spots.size():
+				var sp: Dictionary = sim.spots[si]
+				return maxf(155.0, Vector2(float(sp.x) - n.x, float(sp.y) - n.y).length() + 48.0)
+			return 165.0
+		"creek_outing", "dusk_return":
+			if sim.water_spot != null:
+				return maxf(195.0, (sim.water_spot as Vector2).distance_to(n) + 75.0)
+			return 220.0
+	return Sim.ROAM
+
+static func day1_cue(sim: Sim) -> String:
+	return active_mission(sim)
+
+## Clean, single-line RDR2-style current objective so the player always has narrative direction.
+static func active_mission(sim: Sim) -> String:
+	if sim == null or sim.F.is_empty() or sim.stage() != 0 or sim.mode != "play": return ""
+	if not sim.F.has("out_t"): return ""
+	if _day1_active(sim):
+		var beat := String(sim.F.get("day1_beat", ""))
+		match beat:
+			"settle": return "Find your footing around the nest"
+			"first_meal": return "Eat beside the nest"
+			"sibling_outing":
+				var si := int(sim.F.get("day1_spot", -1))
+				if si >= 0 and si < sim.spots.size() and Sim.dist(sim.p, sim.spots[si]) < 24.0:
+					return "Sniff what your sibling found"
+				return "Follow your sibling"
+			"creek_outing":
+				if sim.water_spot != null and Sim.dist(sim.p, sim.water_spot) < 42.0:
+					return "Drink at the water's edge"
+				return "Follow your mother to the water"
+			"dusk_return":
+				if sim.nest_tag() and (sim.night or sim.frac() >= 0.73):
+					return "Sleep in the nest until morning"
+				return "Follow your mother back to the nest"
+	# Day 2+ Act I ongoing narrative objectives (RDR2 camp-style continuity)
+	var d := sim.day()
+	if sim.night or sim.frac() >= 0.73:
+		return "Sleep in the nest until morning" if sim.nest_tag() else "Return to the nest before dark"
+	match d:
+		2:
+			if sim.F.has("thief"):
+				return "Stay close to your family until dusk"
+			return "Watch over the nest while your mother hunts"
+		3:
+			if int(sim.F.get("eggs", 0)) > 0 and not sim.F.get("late_one", false):
+				return "Stay near the nest — an egg is stirring"
+			return "Spend the rainy day with your family"
+		4:
+			return "Explore toward the river with a sibling"
+		5:
+			return "Stay alert — something heavy is moving in the valley"
+	return ""
+
+static func step_day1(sim: Sim, dt: float) -> void:
+	if not _day1_active(sim): return
+	var F := sim.F
+	var p := sim.p
+	var n := sim.nest_pos()
+	var m := sim.find_tag("mother")
+	var sibs := sim.all_tag("sibling")
+	var beat := String(F.get("day1_beat", ""))
+	if beat == "":
+		F.day1_beat = "settle"
+		F.day1_t = sim.time + 12.0
+		return
+	match beat:
+		"settle":
+			if sim.time >= float(F.get("day1_t", 0.0)):
+				F.day1_beat = "first_meal"
+				F.day1_t = sim.time
+				# Ensure there is a fresh meal right beside the nest glade
+				var meal := sim.near_carcass(n, 70.0)
+				if meal == null:
+					var mx := n.x + cos(sim.scene.yaw + 0.55) * 18.0
+					var my := n.y + sin(sim.scene.yaw + 0.55) * 18.0
+					if not sim.biome_at(mx, my).walk:
+						var s: Variant = sim.find_spot(n.x, n.y, sim.land_t, 5, 1)
+						if s != null: mx = s.x; my = s.y
+						else: mx = n.x + 8.0; my = n.y + 8.0
+					meal = sim.carcass(mx, my, 65.0, "thesc")
+				meal.known = true
+				p.food = minf(p.food, 68.0)
+				if m != null and m.state != "fight":
+					m.head_t = sim.time + 5.0
+					sim.say("mother", m, 0.95)
+				sim.toast("Your mother rumbles softly beside fresh meat.")
+		"first_meal":
+			if p.eating != null or bool(F.get("day1_meal_done", false)):
+				F.day1_meal_done = true
+				if not F.has("day1_meal_t"):
+					F.day1_meal_t = sim.time + 6.0
+				elif sim.time >= float(F.day1_meal_t):
+					# Pick the closest unfinished landmark for Bold sibling's mini-outing
+					var best_i := -1
+					var bd := 1e9
+					for i in sim.spots.size():
+						var sp: Dictionary = sim.spots[i]
+						if sp.done: continue
+						var dd := Vector2(float(sp.x) - n.x, float(sp.y) - n.y).length()
+						if dd < bd:
+							bd = dd
+							best_i = i
+					if best_i >= 0 and not sibs.is_empty():
+						F.day1_beat = "sibling_outing"
+						F.day1_spot = best_i
+						F.day1_t = sim.time
+						var guide_s: Ent = sibs[0]
+						var sp: Dictionary = sim.spots[best_i]
+						guide_s.job = "guide"
+						guide_s.dpt = Vector2(float(sp.x), float(sp.y))
+						guide_s.doing = ""
+						sim.say("chirp", guide_s, 0.95)
+						sim.toast("Your sibling chirps and trots toward the ferns, glancing back for you.")
+					else:
+						_start_creek_beat(sim)
+		"sibling_outing":
+			var si := int(F.get("day1_spot", -1))
+			var done_spot := si < 0 or si >= sim.spots.size() or bool(sim.spots[si].done)
+			if not done_spot:
+				# Also advance if the player sniffed any landmark during the outing
+				for sp in sim.spots:
+					if sp.done:
+						done_spot = true
+						break
+			if done_spot:
+				for s in sibs:
+					if s.job == "guide":
+						s.job = "idle"
+						s.hop = 0.55
+						sim.say("chirp", s, 0.9)
+				if not F.has("day1_spot_t"):
+					F.day1_spot_t = sim.time + 8.0
+				elif sim.time >= float(F.day1_spot_t):
+					_start_creek_beat(sim)
+			elif not sibs.is_empty():
+				var guide_s: Ent = sibs[0]
+				if guide_s.job != "guide" and guide_s.job != "play" and guide_s.state != "fight":
+					guide_s.job = "guide"
+					guide_s.dpt = Vector2(float(sim.spots[si].x), float(sim.spots[si].y))
+		"creek_outing":
+			if sim.water_spot == null:
+				_start_dusk_beat(sim)
+				return
+			if m != null and m.state != "fight" and m.job != "guide_water" and m.job != "pickup" and m.job != "carry":
+				m.job = "guide_water"
+			if p.drinking or (sim.at_water_edge(p.x, p.y) and p.water > 96.0):
+				if not F.has("day1_drink_t"):
+					F.day1_drink_t = sim.time + 8.0
+				elif sim.time >= float(F.day1_drink_t):
+					_start_dusk_beat(sim)
+		"dusk_return":
+			if m != null and m.state != "fight" and m.job != "guide_home" and m.job != "pickup" and m.job != "carry":
+				m.job = "guide_home"
+			# Gently ease the afternoon toward warm golden dusk so sunset arrives naturally as you return home
+			if sim.frac() < 0.735 and sim.frac() > 0.25:
+				var pace := 6.0 if sim.nest_tag() else 2.6
+				sim.time = minf(float(sim.day() - 1) * Sim.DAY + Sim.DAY * 0.74, sim.time + dt * pace)
+			if sim.nest_tag() and (sim.night or sim.frac() >= 0.73) and not F.get("day1_sleep_told", false):
+				F.day1_sleep_told = true
+				sim.toast("Dusk settles over the glade. Curl up in the nest to sleep until morning.")
+
+static func _start_creek_beat(sim: Sim) -> void:
+	var F := sim.F
+	if sim.water_spot == null:
+		_start_dusk_beat(sim)
+		return
+	F.day1_beat = "creek_outing"
+	F.day1_t = sim.time
+	sim.p.water = minf(sim.p.water, 72.0)
+	var m := sim.find_tag("mother")
+	if m != null and m.state != "fight":
+		m.job = "guide_water"
+		m.doing = ""
+		sim.say("mother", m, 0.95)
+	sim.toast("Your mother rises and leads the way toward the water.")
+
+static func _start_dusk_beat(sim: Sim) -> void:
+	var F := sim.F
+	F.day1_beat = "dusk_return"
+	F.day1_t = sim.time
+	var m := sim.find_tag("mother")
+	if m != null and m.state != "fight":
+		m.job = "guide_home"
+		m.doing = ""
+		sim.say("mother", m, 0.9)
+	sim.toast("The light is turning gold. Follow your mother back to the nest.")
+
 # ---------------- Stage 0 narrative panel for the Big Map ----------------
 static func map_summary(sim: Sim) -> String:
 	var d := sim.day()
@@ -88,7 +300,11 @@ static func map_summary(sim: Sim) -> String:
 	var F := sim.F
 	var t := "[font_size=26][b]Act I · Baby[/b][/font_size]\n"
 	t += "[color=#ffd890]Day %d — %s[/color]\n" % [d, beat.title]
-	t += "[color=#c9bfa4]%s[/color]\n\n" % beat.note
+	t += "[color=#c9bfa4]%s[/color]\n" % beat.note
+	var cue := day1_cue(sim)
+	if cue != "":
+		t += "[color=#9fc27a]Now:[/color] [color=#f3ead2]%s[/color]\n" % cue
+	t += "\n"
 	t += "[b]Your family[/b]\n"
 	var m := sim.find_tag("mother")
 	if m and not m.dead:

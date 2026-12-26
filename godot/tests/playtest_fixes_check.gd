@@ -160,16 +160,16 @@ func _run() -> void:
 		var sta_before := p.sta
 		for i in 12:
 			sim.tick(0.05)
-		main.view.render(1.0, 0.05)
+			main.view.render(1.0 + i * 0.05, 0.05)
 		var swim_cam_y: float = main.view.cam.global_position.y
-		ok("Baby swimming in deep water drains energy and keeps camera above waterline", p.swimming and not p.drowning and p.sta < sta_before - 4.0 and swim_cam_y > 0.02,
+		ok("Baby swimming in deep water drains energy faster and keeps camera above waterline", p.swimming and not p.drowning and p.sta < sta_before - 9.0 and swim_cam_y > 0.02,
 			"swim=%s sta=%.1f cam_y=%.3f" % [str(p.swimming), p.sta, swim_cam_y])
 		# Drain remaining energy -> baby drowns & submerges
 		p.sta = 0.0
 		var hp_before := p.hp
-		for i in 10:
+		for i in 16:
 			sim.tick(0.05)
-		main.view.render(1.5, 0.05)
+			main.view.render(1.8 + i * 0.05, 0.05)
 		ok("Baby drowns and submerges when swimming energy runs out", p.drowning and p.submerged and p.hp < hp_before - 3.0 and p.cause == "drowned" and main.view.cam.global_position.y < -0.05,
 			"drown=%s sub=%s hp=%.1f cam_y=%.3f" % [str(p.drowning), str(p.submerged), p.hp, main.view.cam.global_position.y])
 		# Grown dinosaur standing upright in the same water does NOT drown
@@ -179,6 +179,64 @@ func _run() -> void:
 			"swim=%s drown=%s hp=%.1f" % [str(p.swimming), str(p.drowning), p.hp])
 		# Reset back to baby
 		sim.F.stage = 0; p.growth = 2.0; p.sta = 100.0; p.hp = 100.0; p.swimming = false; p.submerged = false; p.drowning = false
+
+	# ---- 4c. RDR2 Third-Person Camera, Animated Player Rex & Camera-Relative Movement ----
+	var n0 := sim.nest_pos()
+	p.x = n0.x; p.y = n0.y; p.yaw = 0.0; p.dir = 0.0
+	main.third_person = true; p.third_person = true
+	for i in 20:
+		main.view.render(3.0 + i * 0.033, 0.033)
+	ok("Third-person mode shows live animated player dinosaur behind orbit camera",
+		main.view.player_view != null and main.view.player_view.visible and main.view._tp_blend > 0.9,
+		"blend=%.2f" % main.view._tp_blend)
+	# Pressing S (input_f = -1) turns dino smoothly toward p.yaw + PI (RDR2 camera-relative movement)
+	sim.input_f = -1.0; sim.input_s = 0.0; sim.input_run = false
+	for i in 24:
+		sim.tick(0.033)
+	sim.input_f = 0.0
+	ok("Pressing S in third-person turns dinosaur toward camera (RDR2 movement)",
+		absf(Sim.wrap_angle(p.dir - PI)) < 0.35, "dir=%.2f" % p.dir)
+	main.toggle_camera()
+	for i in 30:
+		main.view.render(4.0 + i * 0.033, 0.033)
+	ok("Toggle camera switches cleanly to first-person and hides player body",
+		not p.third_person and main.view.player_view != null and not main.view.player_view.visible)
+	main.toggle_camera()
+
+	# ---- 4d. Guided Day 1 Nest Glade Family Mission Arc ----
+	sim.F.erase("day1_beat"); sim.F.erase("day1_meal_done"); sim.F.erase("day1_meal_t"); sim.F.erase("day1_spot_t"); sim.F.erase("day1_drink_t")
+	sim.F.out_t = sim.time
+	Story.step_day1(sim, 0.05)
+	ok("Day 1 begins in settle beat with clear mission cue", sim.F.get("day1_beat") == "settle" and Story.active_mission(sim) != "")
+	sim.time = float(sim.F.day1_t) + 0.1
+	Story.step_day1(sim, 0.05)
+	ok("First Meal beat triggers quickly with meal beside nest", sim.F.get("day1_beat") == "first_meal" and sim.near_carcass(n0, 75.0) != null and Story.active_mission(sim) == "Eat beside the nest")
+	sim.F.day1_meal_done = true
+	Story.step_day1(sim, 0.05)
+	sim.time = float(sim.F.day1_meal_t) + 0.1
+	Story.step_day1(sim, 0.05)
+	var guide_s: Ent = sim.all_tag("sibling")[0]
+	ok("Sibling Outing beat sends sibling to guide player to nearby landmark",
+		sim.F.get("day1_beat") == "sibling_outing" and guide_s.job == "guide" and Story.active_mission(sim) == "Follow your sibling")
+	var si := int(sim.F.get("day1_spot", 0))
+	sim.spots[si].done = true
+	Story.step_day1(sim, 0.05)
+	sim.time = float(sim.F.day1_spot_t) + 0.1
+	Story.step_day1(sim, 0.05)
+	var m_guide := sim.find_tag("mother")
+	ok("Creek Outing beat has mother lead player to water",
+		(sim.water_spot == null and sim.F.get("day1_beat") == "dusk_return") or (sim.F.get("day1_beat") == "creek_outing" and m_guide.job == "guide_water"))
+	if sim.F.get("day1_beat") == "creek_outing":
+		p.drinking = true
+		Story.step_day1(sim, 0.05)
+		sim.time = float(sim.F.day1_drink_t) + 0.1
+		Story.step_day1(sim, 0.05)
+		p.drinking = false
+	ok("Dusk Return beat leads family back to nest for nightfall",
+		sim.F.get("day1_beat") == "dusk_return" and m_guide.job == "guide_home")
+	sim.F.day1_beat = "done"
+	m_guide.job = "idle"
+	guide_s.job = "idle"
 
 	# ---- 5. Tighter interaction ranges (especially water) ----
 	var ws: Variant = sim.water_spot

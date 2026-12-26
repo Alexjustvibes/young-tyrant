@@ -97,6 +97,7 @@ var master_btn: Button
 var amb_btn: Button
 var reduced_btn: Button
 var hud_btn: Button
+var cam_btn: Button
 var qual_btn: Button
 var qual_btns: Array[Button] = []
 var goal_banner: PanelContainer
@@ -629,6 +630,9 @@ func _build_menus() -> void:
 	v = m[1]
 	resume_btn = _button("Resume", func() -> void: game.resume(), true)
 	v.add_child(resume_btn)
+	cam_btn = _button("Camera: third-person", func() -> void:
+		if game.has_method("toggle_camera"): game.toggle_camera(), false, true)
+	v.add_child(cam_btn)
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 10)
@@ -761,15 +765,19 @@ func _wire_pause_focus() -> void:
 		[inv_btn, reduced_btn],
 		[hud_btn, qual_btn],
 	]
-	resume_btn.focus_neighbor_bottom = resume_btn.get_path_to(_pause_snd_btn)
+	resume_btn.focus_neighbor_bottom = resume_btn.get_path_to(cam_btn)
 	resume_btn.focus_neighbor_top = resume_btn.get_path_to(restart_btn)
 	resume_btn.focus_neighbor_left = resume_btn.get_path_to(resume_btn)
 	resume_btn.focus_neighbor_right = resume_btn.get_path_to(resume_btn)
+	cam_btn.focus_neighbor_top = cam_btn.get_path_to(resume_btn)
+	cam_btn.focus_neighbor_bottom = cam_btn.get_path_to(_pause_snd_btn)
+	cam_btn.focus_neighbor_left = cam_btn.get_path_to(cam_btn)
+	cam_btn.focus_neighbor_right = cam_btn.get_path_to(cam_btn)
 	for r in rows.size():
 		var left: Control = rows[r][0]
 		var right: Control = rows[r][1]
-		var up_l: Control = resume_btn if r == 0 else rows[r - 1][0]
-		var up_r: Control = resume_btn if r == 0 else rows[r - 1][1]
+		var up_l: Control = cam_btn if r == 0 else rows[r - 1][0]
+		var up_r: Control = cam_btn if r == 0 else rows[r - 1][1]
 		var dn_l: Control = restart_btn if r == rows.size() - 1 else rows[r + 1][0]
 		var dn_r: Control = restart_btn if r == rows.size() - 1 else rows[r + 1][1]
 		left.focus_neighbor_top = left.get_path_to(up_l)
@@ -837,6 +845,9 @@ func set_hud_mode(dyn: bool) -> void:
 	if not dyn:
 		_hud_alpha = 1.0
 		_map_alpha = 1.0
+
+func set_camera_mode(tp: bool) -> void:
+	if cam_btn: cam_btn.text = "Camera: third-person" if tp else "Camera: first-person"
 
 func peek_hud(secs: float = 4.5) -> void:
 	_hud_peek_t = maxf(_hud_peek_t, secs)
@@ -1474,9 +1485,10 @@ func _draw_center() -> void:
 	# Directional attack FX (jaws / headbutt / tail)
 	_draw_fx_overlay(vs, reduced)
 
-	# Subtle center aim dot with soft shadow
-	center.draw_circle(c, 3.4, Color(0.02, 0.03, 0.02, 0.45))
-	center.draw_circle(c, 2.0, Color(INK, 0.72))
+	# Subtle center aim dot (first-person only — third-person stays clean like RDR2/Stray)
+	if not p.third_person:
+		center.draw_circle(c, 3.4, Color(0.02, 0.03, 0.02, 0.45))
+		center.draw_circle(c, 2.0, Color(INK, 0.72))
 
 	# Stamina / breath ring
 	if p.sta < 99.0 or p.swimming:
@@ -1663,6 +1675,8 @@ func refresh(prompts: Array, track: String, pad_on: bool, mouse_free: bool) -> v
 	for e in sim.ents:
 		if not e.dead and e.target is Player and e.state == "fight" and Sim.dist(e, p) < 60.0: calm = false
 	var list: Array[String] = []
+	var mission := Story.active_mission(sim)
+	if mission != "": list.append("› " + mission)
 	if sim.raining(): list.append("Raining · scent masked")
 	if sim.carry != null: list.append("In your mother's jaws")
 	elif p.asleep: list.append("Asleep")
@@ -1780,7 +1794,7 @@ func build_keys(title_mode: bool, pad: bool) -> void:
 	elif st >= 2: rows.append([k.call("food"), "Attract a mate"])
 	if not title_mode and st == 0: rows.append([k.call("carry"), "Explore with a sibling, or let them eat first"])
 	if not title_mode and st == 3: rows.append([k.call("carry"), "Pick up meat for your young"])
-	rows.append([k.call("map"), "Map, story & family. " + ("D-pad left peeks HUD · Options pauses" if pad else "H peeks HUD · P pauses")])
+	rows.append([k.call("map"), "Map, story & family. " + ("R3 switches camera · D-pad left peeks HUD · Options pauses" if pad else "Tab switches camera · H peeks HUD · P pauses")])
 	var t := ""
 	for r: Array in rows: t += "%s   %s\n" % [r[0], r[1]]
 	for l in keys_lbls: l.text = t.strip_edges()
