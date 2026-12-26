@@ -201,8 +201,8 @@ static func _vmat(roughness: float = 0.85, both: bool = false, metallic: float =
 			m.rim = 0.36
 			m.rim_tint = 0.55
 			if roughness > 0.5:
-				m.subsurf_scatter_enabled = true
-				m.subsurf_scatter_strength = 0.18
+				m.backlight_enabled = true
+				m.backlight = Color(0.35, 0.24, 0.14)
 	if alpha: m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_mats[k] = m
 	return m

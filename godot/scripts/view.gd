@@ -98,7 +98,6 @@ func _ready() -> void:
 	cam_attr.dof_blur_far_distance = 14.0
 	cam_attr.dof_blur_far_transition = 18.0
 	cam_attr.dof_blur_amount = 0.08
-	cam.attributes = cam_attr
 	add_child(cam)
 	cam.current = true
 	RexRig.ready()   # loaded now, so the first one to walk into view does not cost a hitch
@@ -116,7 +115,7 @@ func _ready() -> void:
 	sky_mat.ground_curve = 0.04
 	sky.sky_material = sky_mat
 	sky.process_mode = Sky.PROCESS_MODE_INCREMENTAL
-	sky.radiance_size = Sky.RADIANCE_SIZE_128
+	sky.radiance_size = Sky.RADIANCE_SIZE_32
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_sky_contribution = 0.78
@@ -148,10 +147,10 @@ func _ready() -> void:
 	env.fog_height_density = 0.06
 	env.fog_aerial_perspective = 0.55
 	env.fog_sun_scatter = 0.52
-	env.volumetric_fog_enabled = true
+	env.volumetric_fog_enabled = false
 	env.volumetric_fog_density = 0.011
 	env.volumetric_fog_anisotropy = 0.72
-	env.volumetric_fog_length = 95.0
+	env.volumetric_fog_length = 80.0
 	env.volumetric_fog_detail_spread = 1.8
 	env.volumetric_fog_sky_affect = 0.18
 	env.volumetric_fog_gi_inject = 0.65
@@ -159,15 +158,11 @@ func _ready() -> void:
 	add_child(we)
 	sun = DirectionalLight3D.new()
 	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_split_1 = 0.08
-	sun.directional_shadow_split_2 = 0.24
-	sun.directional_shadow_split_3 = 0.54
-	sun.directional_shadow_blend_splits = true
-	sun.directional_shadow_max_distance = 110.0
-	sun.shadow_bias = .025
-	sun.shadow_normal_bias = 0.42
-	sun.shadow_blur = 1.25
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 65.0
+	sun.shadow_bias = .03
+	sun.shadow_normal_bias = 0.55
+	sun.shadow_blur = 1.15
 	add_child(sun)
 	moon = DirectionalLight3D.new()
 	moon.light_color = Color("#9db8ec")
@@ -179,21 +174,18 @@ func _ready() -> void:
 func set_quality(level: int) -> void:
 	quality = clampi(level, 0, 2)
 	if env:
-		env.ssao_enabled = quality >= 1
-		env.ssil_enabled = quality >= 2
-		env.volumetric_fog_enabled = quality >= 1
+		env.ssao_enabled = quality >= 2
+		env.ssil_enabled = false
+		env.volumetric_fog_enabled = quality >= 2
 		env.glow_enabled = quality >= 1
 	if sun:
-		if quality >= 1:
-			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-			sun.directional_shadow_split_1 = 0.08
-			sun.directional_shadow_split_2 = 0.24
-			sun.directional_shadow_split_3 = 0.54
-			sun.directional_shadow_max_distance = 110.0
-		else:
+		if quality >= 2:
 			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-			sun.directional_shadow_split_1 = 0.18
-			sun.directional_shadow_max_distance = 80.0
+			sun.directional_shadow_split_1 = 0.16
+			sun.directional_shadow_max_distance = 85.0
+		else:
+			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+			sun.directional_shadow_max_distance = 65.0
 	_chunk_dist = 250.0 if quality >= 2 else (225.0 if quality == 1 else 175.0)
 	if flora: flora.set_quality(self)
 	if terrain_mat:
@@ -213,10 +205,12 @@ func reset_cinematic_overrides() -> void:
 		cam_attr.dof_blur_far_distance = 14.0
 		cam_attr.dof_blur_far_transition = 18.0
 		cam_attr.dof_blur_amount = 0.08
+	if cam:
+		cam.attributes = null
 	if flora:
 		flora.set_leaf_glow(1.0)
-	RexRig.apply_cinematic(0.42, 0.78, 0.60, 0.34, 1.0)
-	Models.apply_cinematic(0.42, 0.60, 0.34)
+	RexRig.apply_cinematic(0.42, 0.78, 0.60, 0.0, 1.0)
+	Models.apply_cinematic(0.42, 0.60, 0.0)
 
 func add_trauma(amount: float) -> void:
 	trauma = clampf(trauma + amount, 0.0, 1.0)
@@ -1471,10 +1465,12 @@ func _scene_light(dt: float) -> void:
 		env.fog_sun_scatter = float(debug_cinema.get("sun_scatter", 0.52))
 		sky_mat.sky_energy_multiplier = float(debug_cinema.get("sky_energy", 1.12))
 		if cam_attr:
-			cam_attr.dof_blur_far_enabled = bool(debug_cinema.get("dof_enabled", false))
+			var dof_on := bool(debug_cinema.get("dof_enabled", false))
+			cam_attr.dof_blur_far_enabled = dof_on
 			cam_attr.dof_blur_far_distance = float(debug_cinema.get("dof_distance", 14.0))
 			cam_attr.dof_blur_far_transition = float(debug_cinema.get("dof_transition", 18.0))
 			cam_attr.dof_blur_amount = float(debug_cinema.get("dof_amount", 0.08))
+			cam.attributes = cam_attr if dof_on else null
 
 func _ensure_player_view(s: float) -> void:
 	if world == null: return
