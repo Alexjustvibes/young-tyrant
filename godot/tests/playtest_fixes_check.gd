@@ -158,12 +158,15 @@ func _run() -> void:
 		p.x = deep_pt.x; p.y = deep_pt.y; p.sta = 50.0; p.hp = 100.0; p.crouch = false
 		sim.F.stage = 0; p.growth = 2.0
 		var sta_before := p.sta
+		sim.input_f = 1.0
 		for i in 12:
 			sim.tick(0.05)
 			main.view.render(1.0 + i * 0.05, 0.05)
+		sim.input_f = 0.0
 		var swim_cam_y: float = main.view.cam.global_position.y
-		ok("Baby swimming in deep water drains energy faster and keeps camera above waterline", p.swimming and not p.drowning and p.sta < sta_before - 9.0 and swim_cam_y > 0.02,
-			"swim=%s sta=%.1f cam_y=%.3f" % [str(p.swimming), p.sta, swim_cam_y])
+		ok("Baby swims slowly & clumsily in deep water, draining energy faster than sprint without premature drowning",
+			p.swimming and not p.drowning and p.hp >= 99.9 and p.sta < sta_before - 10.0 and p.spd < 3.0 and swim_cam_y > 0.02,
+			"swim=%s sta=%.1f spd=%.2f cam_y=%.3f" % [str(p.swimming), p.sta, p.spd, swim_cam_y])
 		# Drain remaining energy -> baby drowns & submerges
 		p.sta = 0.0
 		var hp_before := p.hp

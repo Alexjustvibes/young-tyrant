@@ -1384,8 +1384,10 @@ func _update_player_view(t: float, dt: float, body_y: float, tumble_arc: float, 
 			var clip_n := "tail_swipe" if sim.last_atk_kind == "tail" else ("headbutt" if sim.last_atk_kind == "claw" else "bite")
 			rex._once(clip_n, 0.08, 1.25)
 		rex.drive(_p_ent, sim.time, look_pt, 0.0 if sim.mode == "pause" else dt)
-		var roll_e := rex.roll + (tumble_arc * 0.95 * p.tumble_dir if not reduced else 0.0)
-		var pitch_e := -tumble_arc * 0.25 if not reduced else 0.0
+		var swim_wob := (sin(t * 6.2) * (0.18 if p.moving else 0.08)) if (p.swimming and not reduced) else 0.0
+		var swim_pitch := (0.22 if not p.submerged else -0.18) if p.swimming else 0.0
+		var roll_e := rex.roll + swim_wob + (tumble_arc * 0.95 * p.tumble_dir if not reduced else 0.0)
+		var pitch_e := swim_pitch + (-tumble_arc * 0.25 if not reduced else 0.0)
 		var pos := Vector3(p.x * M, body_y, p.y * M)
 		if held != null and held.view != null:
 			var u := Models.u_of(held.view)

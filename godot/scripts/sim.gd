@@ -147,7 +147,10 @@ func near_water(x: float, y: float, r: int) -> bool:
 	return false
 func in_water(x: float, y: float) -> bool:
 	var k: String = biome_at(x, y).k
-	return k == "shallow" or k == "swamp"
+	return k == "shallow" or k == "swamp" or k == "deep"
+func _can_enter(x: float, y: float) -> bool:
+	var b := biome_at(x, y)
+	return b.walk or b.k == "deep"
 func _tile_water_depth(tx: int, ty: int) -> float:
 	var X := clampi(tx, 0, W - 1)
 	var Y := clampi(ty, 0, H - 1)
@@ -840,8 +843,8 @@ var input_f := 0.0
 var input_s := 0.0
 var input_run := false
 func _step(vx: float, vy: float) -> void:
-	if biome_at(p.x + vx, p.y).walk: p.x += vx
-	if biome_at(p.x, p.y + vy).walk: p.y += vy
+	if _can_enter(p.x + vx, p.y): p.x += vx
+	if _can_enter(p.x, p.y + vy): p.y += vy
 func update_player(dt: float) -> void:
 	if p.dead and p.hp > 0.0 and mode == "play": p.dead = false
 	var st := stage()
@@ -880,7 +883,7 @@ func update_player(dt: float) -> void:
 		f = 0; s = 0
 	var len := Vector2(f, s).length()
 	p.moving = len > 0.1
-	var sprinting := p.moving and input_run and not p.winded and not p.crouch and not has("broken") and not p.meat and p.tumble_t <= 0.0
+	var sprinting := p.moving and input_run and not p.winded and not p.crouch and not has("broken") and not p.meat and p.tumble_t <= 0.0 and not p.swimming
 	p.sprint = sprinting
 	var fx := cos(p.yaw)
 	var fy := sin(p.yaw)
@@ -892,7 +895,8 @@ func update_player(dt: float) -> void:
 		p.eating = null
 		p.drinking = false
 		var weak := 0.65 + 0.35 * p.hp / 40.0 if p.hp < 40 else 1.0
-		var sp := base * maxf(0.4, bio.speed) * (0.6 if p.crouch else 1.0) * (speed_mul() if sprinting else 1.0) * (0.5 if has("broken") else 1.0) * (0.8 if p.winded else 1.0) * (0.8 if p.meat else 1.0) * (0.9 if st == 3 else 1.0) * weak * minf(1, len)
+		var swim_mul := 0.36 if p.swimming else maxf(0.4, float(bio.speed))
+		var sp := base * swim_mul * (0.6 if p.crouch and not p.swimming else 1.0) * (speed_mul() if sprinting else 1.0) * (0.5 if has("broken") else 1.0) * (0.8 if p.winded else 1.0) * (0.8 if p.meat else 1.0) * (0.9 if st == 3 else 1.0) * weak * minf(1, len)
 		p.spd = sp / maxf(0.2, len)
 		tvx = (fx * f - fy * s) / len * sp
 		tvy = (fy * f + fx * s) / len * sp
@@ -900,7 +904,8 @@ func update_player(dt: float) -> void:
 		p.vy = fy * f + fx * s
 		if p.third_person:
 			var move_ang := atan2(p.vy, p.vx)
-			p.dir += wrap_angle(move_ang - p.dir) * minf(1.0, dt * (9.5 if st == 0 else 7.5))
+			var turn_k := 3.6 if p.swimming else (9.5 if st == 0 else 7.5)
+			p.dir += wrap_angle(move_ang - p.dir) * minf(1.0, dt * turn_k)
 		else:
 			p.dir = p.yaw
 	else:
@@ -914,7 +919,7 @@ func update_player(dt: float) -> void:
 		p.mvy *= drag
 		_step(p.mvx * dt, p.mvy * dt)
 	else:
-		var accel := (lerpf(5.5, 9.5, steady) if st == 0 else 14.0) if p.moving else (lerpf(6.8, 10.5, steady) if st == 0 else 16.0)
+		var accel := 2.8 if p.swimming else ((lerpf(5.5, 9.5, steady) if st == 0 else 14.0) if p.moving else (lerpf(6.8, 10.5, steady) if st == 0 else 16.0))
 		var ak := 1.0 - exp(-dt * accel)
 		p.mvx = lerpf(p.mvx, tvx, ak)
 		p.mvy = lerpf(p.mvy, tvy, ak)
@@ -967,23 +972,25 @@ func update_player(dt: float) -> void:
 		bump()
 		round_eggs(p, .6)
 	# Swimming, energy drain & drowning:
-	# Babies must swim when water is deep enough for their size (draining energy like sprinting, drowning if energy runs out).
-	# Once grown (Stage 1+), you only drown if literally under the water.
+	# Slow, clumsy swimming in water deep enough for your size, draining energy faster than sprinting (no sudden drowning while energy remains).
+	# Babies drown when energy runs out in deep-enough water; once grown (Stage 1+), you only drown if literally under the water after energy runs out.
 	var wd := water_depth_at(p.x, p.y)
 	var stand_eye := Species.ALL.trex.sz * p_scale() * WorldGen.M * 0.30
 	var baby_deep := st == 0 and in_water(p.x, p.y) and wd > stand_eye * 0.85
+	var grown_swim: bool = st >= 1 and in_water(p.x, p.y) and (String(bio.k) == "deep" or wd > stand_eye * (0.58 if p.crouch else 1.02))
 	var grown_under := st >= 1 and in_water(p.x, p.y) and wd > stand_eye * (0.58 if p.crouch else 1.02)
-	p.swimming = (baby_deep or grown_under) and carry == null
+	p.swimming = (baby_deep or grown_swim) and carry == null
 	if p.swimming:
-		# Short, tense swim window within the energy meter — drains faster than sprinting
-		var swim_drain := 28.0 if p.moving else 19.0
+		# Faster energy depletion than sprinting (sprint is 13/s): ~22/s paddling, ~15/s treading water
+		var swim_drain := 22.0 if p.moving else 15.0
 		p.sta = clampf(p.sta - swim_drain * dt, 0.0, 100.0)
 		if p.sta <= 0.5 and not p.winded:
 			p.winded = true
 			ui.play("pant", 0, 1)
-		if p.moving and chance(dt * 3.0):
+		if p.moving and chance(dt * 3.2):
 			ui.ripple(p.x, p.y, 0.9 + p_scale() * 1.6)
-		if p.sta <= 1.0:
+		var can_drown := baby_deep or grown_under
+		if p.sta <= 0.5 and can_drown:
 			p.drowning = true
 			p.submerged = true
 			hurt(15.0 * dt, "drowned")
