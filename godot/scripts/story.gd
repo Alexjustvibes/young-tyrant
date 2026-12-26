@@ -234,7 +234,7 @@ static func step_day1(sim: Sim, dt: float) -> void:
 				for s in sibs:
 					if s.job == "guide":
 						s.job = "idle"
-						s.hop = 0.55
+						sim.hop_ent(s, 2.6)
 						sim.say("chirp", s, 0.9)
 				if not F.has("day1_spot_t"):
 					F.day1_spot_t = sim.time + 8.0

@@ -196,9 +196,39 @@ func _run() -> void:
 	sim.input_f = -1.0; sim.input_s = 0.0; sim.input_run = false
 	for i in 24:
 		sim.tick(0.033)
+	var walk_spd := Vector2(p.mvx, p.mvy).length()
 	sim.input_f = 0.0
 	ok("Pressing S in third-person turns dinosaur toward camera (RDR2 movement)",
 		absf(Sim.wrap_angle(p.dir - PI)) < 0.35, "dir=%.2f" % p.dir)
+	ok("Baby walk speed is unhurried and grounded", walk_spd > 1.5 and walk_spd < 3.4, "walk_spd=%.2f" % walk_spd)
+	# Tight-turn stumble plays the dedicated chick 'stumble' animation clip
+	p.tumble_t = 0.85
+	main.view.render(3.8, 0.033)
+	var player_rex := main.view.player_rig as RexRig
+	ok("Baby stumble plays dedicated 'stumble' clip on player rig",
+		player_rex != null and player_rex.clip == "stumble",
+		"clip=%s" % (player_rex.clip if player_rex != null else "null"))
+	p.tumble_t = 0.0
+	main.view.render(3.9, 0.033)
+	# Sibling happy hop lands cleanly back on ground (never floats in the air)
+	var hop_s: Ent = sim.all_tag("sibling")[0]
+	sim.hop_ent(hop_s, 2.6)
+	var peak_hop := 0.0
+	for i in 30:
+		sim.think(hop_s, 0.033)
+		peak_hop = maxf(peak_hop, hop_s.hop)
+	ok("Sibling hop arcs up and lands back on ground (zero floating)", peak_hop > 0.1 and is_zero_approx(hop_s.hop),
+		"peak=%.2f end=%.2f" % [peak_hop, hop_s.hop])
+	# Mother stops and waits (or walks back) when player lags behind during Creek Outing
+	var mom_g := sim.find_tag("mother")
+	if mom_g != null and sim.water_spot != null:
+		mom_g.job = "guide_water"
+		mom_g.x = n0.x + 30.0; mom_g.y = n0.y
+		p.x = n0.x; p.y = n0.y
+		sim.think_mother(mom_g, 0.05, Sim.dist(mom_g, p))
+		ok("Mother stops and waits when player lags behind during outing", not mom_g.moving and mom_g.follow_go,
+			"moving=%s wait=%s" % [str(mom_g.moving), str(mom_g.follow_go)])
+		mom_g.job = "idle"; mom_g.follow_go = false
 	main.toggle_camera()
 	for i in 30:
 		main.view.render(4.0 + i * 0.033, 0.033)

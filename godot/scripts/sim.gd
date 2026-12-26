@@ -861,7 +861,10 @@ func update_player(dt: float) -> void:
 			p.crouch = false; p.eating = null; p.drinking = false
 	var dyaw := wrap_angle(p.yaw - p.prev_yaw)
 	p.prev_yaw = p.yaw
-	var inst_turn := (absf(dyaw) / maxf(0.01, dt)) if absf(dyaw) < 1.2 else 0.0
+	var ddir := wrap_angle(p.dir - p.prev_dir)
+	p.prev_dir = p.dir
+	var turn_delta := ddir if (p.third_person and absf(ddir) > absf(dyaw)) else dyaw
+	var inst_turn := (absf(turn_delta) / maxf(0.01, dt)) if absf(turn_delta) < 1.8 else 0.0
 	p.turn_rate = lerpf(p.turn_rate, inst_turn, minf(1.0, dt * 10.0))
 	if p.tumble_cd > 0.0: p.tumble_cd = maxf(0.0, p.tumble_cd - dt)
 	if p.nuzzle_t > 0.0: p.nuzzle_t = maxf(0.0, p.nuzzle_t - dt)
@@ -888,7 +891,7 @@ func update_player(dt: float) -> void:
 	var fx := cos(p.yaw)
 	var fy := sin(p.yaw)
 	var steady := clampf((p.growth - 2.0) / 18.0, 0.0, 1.0) if st == 0 else 1.0
-	var base := (1.4 + p.growth * 0.012) * 4.0 * (lerpf(0.84, 0.98, steady) if st == 0 else 1.0)
+	var base := (1.4 + p.growth * 0.012) * 4.0 * (lerpf(0.46, 0.78, steady) if st == 0 else 1.0)
 	var tvx := 0.0
 	var tvy := 0.0
 	if p.moving:
@@ -940,10 +943,10 @@ func update_player(dt: float) -> void:
 				last_tile = ti
 				ui.reveal(p.x, p.y, 4 if night else 7)
 		# Clumsy baby tumble: turning sharply while sprinting during early baby days
-		if st == 0 and sprinting and p.growth < 15.0 and p.tumble_cd <= 0.0 and p.turn_rate > 3.2 and cur_spd > base * 1.45 and not in_fight() and not in_water(p.x, p.y) and carry == null and p.busy == null:
-			p.tumble_t = 0.72
+		if st == 0 and sprinting and p.growth < 15.0 and p.tumble_cd <= 0.0 and p.turn_rate > 3.0 and cur_spd > base * 1.45 and not in_fight() and not in_water(p.x, p.y) and carry == null and p.busy == null:
+			p.tumble_t = 0.85
 			p.tumble_cd = 6.5
-			p.tumble_dir = 1.0 if dyaw >= 0.0 else -1.0
+			p.tumble_dir = 1.0 if turn_delta >= 0.0 else -1.0
 			ui.play("rustle", 0, 0.75)
 			ui.play("chirp", 0, 0.65)
 			ui.burst(p.x, p.y, 0.08, { n = 10, color = "#6e5c40", spread = 0.9, up = 0.75, size = 0.035 })
@@ -1957,11 +1960,21 @@ func think_play(e: Ent, dt: float) -> void:
 func threat(o: Ent) -> bool:
 	if o.dead or o.hidden or o.sp == "carcass" or kin(o): return false
 	return (o.state == "fight" and (o.target == p or kin(o.target))) or o.state == "confront" or o.state == "raid" or (o.state == "stalk" and dist(o, p) < 130)
+func hop_ent(e: Ent, v: float = 2.6) -> void:
+	if e == null or e.dead: return
+	e.hop_v = maxf(e.hop_v, v)
 func think(e: Ent, dt: float) -> void:
 	if e.sp == "carcass":
 		e.meat -= dt * 0.035
 		if e.meat <= 0: e.dead = true
 		return
+	if e.nip == null and e.jump == null and e.mv == null:
+		if e.hop > 0.0 or e.hop_v > 0.0:
+			e.hop += e.hop_v * dt
+			e.hop_v -= 12.5 * dt
+			if e.hop <= 0.0:
+				e.hop = 0.0
+				e.hop_v = 0.0
 	var S: Dictionary = e.S
 	var d := dist(e, p)
 	e.running = false
@@ -2721,8 +2734,8 @@ func follow(e: Ent, dt: float, d: float, near: float, side: float) -> void:
 	var gx := p.x + cos(slot_a) * near
 	var gy := p.y + sin(slot_a) * near
 	e.running = d > near + 36.0
-	var walk_spd := (5.4 + p.growth * 0.08) if e.tag == "sibling" else (7.0 + p.growth * 0.06)
-	var run_spd := (12.5 + p.growth * 0.12) if e.tag == "sibling" else (24.0 + p.growth * 0.06)
+	var walk_spd := (3.1 + p.growth * 0.08) if e.tag == "sibling" else (5.0 + p.growth * 0.06)
+	var run_spd := (8.5 + p.growth * 0.12) if e.tag == "sibling" else (20.0 + p.growth * 0.06)
 	move_to(e, gx, gy, run_spd if e.running else walk_spd, dt)
 # ---- family life: they have their own things to do
 func near2(e: Ent, x: float, y: float, r: float) -> bool: return Vector2(x - e.x, y - e.y).length() < r
@@ -2991,25 +3004,33 @@ func think_sib(e: Ent, dt: float, d: float) -> void:
 			return
 		var gdest: Vector2 = e.dpt
 		var d_goal := Vector2(gdest.x - e.x, gdest.y - e.y).length()
-		var d_p_goal := Vector2(gdest.x - p.x, gdest.y - p.y).length()
 		if d_goal < 10.0:
 			e.moving = false
 			e.running = false
-			if d > 18.0:
+			e.follow_go = false
+			if d > 16.0:
 				face(e, p, dt, 4.0)
-				if chance(dt * 0.25): say("chirp", e, 0.85)
+				if chance(dt * 0.30): say("chirp", e, 0.85)
 			else:
 				e.act = "sniff"
 			return
-		# Wait and chirp back if the player falls behind so it genuinely leads you
-		if d > 28.0 and d_p_goal > d_goal + 10.0:
+		# Always wait (or trot back if you got far behind) so you never lose your guide
+		if d > 34.0:
+			e.follow_go = true
+			e.running = false
+			move_to(e, p.x, p.y, 4.4 + p.growth * 0.06, dt)
+			if chance(dt * 0.35): say("chirp", e, 0.9)
+			return
+		if d > 16.0 or (e.follow_go and d > 11.0):
+			e.follow_go = true
 			e.moving = false
 			e.running = false
 			face(e, p, dt, 4.5)
 			if chance(dt * 0.35): say("chirp", e, 0.85)
 			return
+		e.follow_go = false
 		e.running = false
-		move_to(e, gdest.x, gdest.y, 6.4 + p.growth * 0.08, dt)
+		move_to(e, gdest.x, gdest.y, 3.2 + p.growth * 0.06, dt)
 		return
 	if e.job == "come":
 		if d < 16 + p_size(): e.job = "idle"
@@ -3134,35 +3155,52 @@ func think_mother(e: Ent, dt: float, d: float) -> void:
 				return
 			var ws: Vector2 = water_spot
 			var dw := Vector2(ws.x - e.x, ws.y - e.y).length()
-			var dpw := Vector2(ws.x - p.x, ws.y - p.y).length()
 			if dw < 18.0:
 				e.moving = false
+				e.follow_go = false
 				face(e, p, dt, 2.5)
 				return
-			if d > 44.0 and dpw > dw + 14.0:
-				e.moving = false
-				face(e, p, dt, 3.0)
-				if chance(dt * 0.22): say("mother", e, 0.75)
+			# If player falls far behind, walk back to fetch them; otherwise wait patiently and rumble
+			if d > 46.0:
+				e.follow_go = true
+				e.running = false
+				move_to(e, p.x, p.y, S.speed * 0.85, dt)
+				if chance(dt * 0.32): say("mother", e, 0.9)
 				return
+			if d > 22.0 or (e.follow_go and d > 15.0):
+				e.follow_go = true
+				e.moving = false
+				face(e, p, dt, 3.2)
+				if chance(dt * 0.30): say("mother", e, 0.85)
+				return
+			e.follow_go = false
 			e.running = false
-			move_to(e, ws.x, ws.y, S.speed * 1.15, dt)
+			move_to(e, ws.x, ws.y, S.speed * 0.56, dt)
 			return
 		"guide_home":
 			var hx := n.x + 18.0
 			var hy := n.y - 10.0
 			var dh := Vector2(hx - e.x, hy - e.y).length()
-			var dph := Vector2(hx - p.x, hy - p.y).length()
 			if dh < 16.0:
 				e.moving = false
+				e.follow_go = false
 				face(e, p, dt, 2.5)
 				return
-			if d > 48.0 and dph > dh + 14.0:
-				e.moving = false
-				face(e, p, dt, 3.0)
-				if chance(dt * 0.22): say("mother", e, 0.75)
+			if d > 46.0:
+				e.follow_go = true
+				e.running = false
+				move_to(e, p.x, p.y, S.speed * 0.85, dt)
+				if chance(dt * 0.32): say("mother", e, 0.9)
 				return
+			if d > 22.0 or (e.follow_go and d > 15.0):
+				e.follow_go = true
+				e.moving = false
+				face(e, p, dt, 3.2)
+				if chance(dt * 0.30): say("mother", e, 0.85)
+				return
+			e.follow_go = false
 			e.running = false
-			move_to(e, hx, hy, S.speed * 1.15, dt)
+			move_to(e, hx, hy, S.speed * 0.56, dt)
 			return
 		"fetch":
 			hunt(e, dt)
@@ -4113,7 +4151,7 @@ func _play_pounce(sib: Ent) -> void:
 	punch = 0.45
 	ui.play("chirp", 0, 1.0)
 	ui.play("rustle", 0, 0.7)
-	sib.hop = 0.65
+	hop_ent(sib, 2.8)
 	sib.stalk_play_t = 0.0
 	sib.head_t = time + 2.5
 	sib.bond += 1.0

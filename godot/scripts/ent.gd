@@ -63,6 +63,7 @@ var hurt_t := 0.0
 var bleed_t := 0.0
 var stun := 0.0
 var hop := 0.0
+var hop_v := 0.0
 var jump: Variant = null
 var strike_t := 0.0
 var tramp_t := 0.0

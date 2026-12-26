@@ -48,7 +48,7 @@ func _run() -> void:
 	for i in 18:
 		sim.tick(0.033)
 	var spd_run := Vector2(p.mvx, p.mvy).length()
-	ok("Baby accelerates smoothly with momentum", spd_run > 7.0, "spd=%.2f" % spd_run)
+	ok("Baby accelerates smoothly with momentum", spd_run > 4.5, "spd=%.2f" % spd_run)
 	# Stop input and verify residual braking slide
 	sim.input_f = 0.0
 	sim.input_run = false

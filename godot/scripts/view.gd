@@ -63,6 +63,7 @@ var player_view: Node3D = null
 var player_rig: Models.Rig = null
 var _p_ent: Ent = null
 var _p_atk_seen := 0.0
+var _p_tumbling := false
 var _tp_blend := 0.0
 var _tp_pos := Vector3.ZERO
 var _tp_look := Vector3.ZERO
@@ -442,6 +443,7 @@ func build_scene() -> void:
 	player_rig = null
 	_p_ent = null
 	_p_atk_seen = 0.0
+	_p_tumbling = false
 	_tp_blend = 0.0
 	_tp_init = false
 	world = Node3D.new()
@@ -1379,6 +1381,12 @@ func _update_player_view(t: float, dt: float, body_y: float, tumble_arc: float, 
 	var look_pt := Vector2(p.x + cos(p.yaw) * 14.0, p.y + sin(p.yaw) * 14.0)
 	if rig is RexRig:
 		var rex := rig as RexRig
+		if p.tumble_t > 0.0 and not _p_tumbling:
+			_p_tumbling = true
+			if rex.ap.has_animation("stumble"):
+				rex._once("stumble", 0.06, 1.15)
+		elif p.tumble_t <= 0.0:
+			_p_tumbling = false
 		if sim.last_atk_t > 0.0 and sim.last_atk_t != _p_atk_seen:
 			_p_atk_seen = sim.last_atk_t
 			var clip_n := "tail_swipe" if sim.last_atk_kind == "tail" else ("headbutt" if sim.last_atk_kind == "claw" else "bite")
@@ -1386,8 +1394,9 @@ func _update_player_view(t: float, dt: float, body_y: float, tumble_arc: float, 
 		rex.drive(_p_ent, sim.time, look_pt, 0.0 if sim.mode == "pause" else dt)
 		var swim_wob := (sin(t * 6.2) * (0.18 if p.moving else 0.08)) if (p.swimming and not reduced) else 0.0
 		var swim_pitch := (0.22 if not p.submerged else -0.18) if p.swimming else 0.0
-		var roll_e := rex.roll + swim_wob + (tumble_arc * 0.95 * p.tumble_dir if not reduced else 0.0)
-		var pitch_e := swim_pitch + (-tumble_arc * 0.25 if not reduced else 0.0)
+		var has_stumble := rex.ap.has_animation("stumble")
+		var roll_e := rex.roll + swim_wob + (tumble_arc * (0.34 if has_stumble else 0.85) * p.tumble_dir if not reduced else 0.0)
+		var pitch_e := swim_pitch + (-tumble_arc * (0.10 if has_stumble else 0.25) if not reduced else 0.0)
 		var pos := Vector3(p.x * M, body_y, p.y * M)
 		if held != null and held.view != null:
 			var u := Models.u_of(held.view)
@@ -1417,7 +1426,7 @@ func render(t: float, dt: float) -> void:
 			lid_k = minf(1.0, lid_k + dt * 1.25)
 		else:
 			lid_k = maxf(0.0, lid_k - dt * 1.65)
-	var tumble_arc := sin(clampf(1.0 - p.tumble_t / 0.72, 0.0, 1.0) * PI) if p.tumble_t > 0.0 else 0.0
+	var tumble_arc := sin(clampf(1.0 - p.tumble_t / 0.85, 0.0, 1.0) * PI) if p.tumble_t > 0.0 else 0.0
 	var dip_to := -.3 if p.busy != null else -.45 if p.eating else -.6 if p.drinking else -.7 if p.asleep else 0.0
 	if tumble_arc > 0.0: dip_to = minf(dip_to, -0.56 * tumble_arc)
 	if not egg and p.hp > 0: cam_dip += (dip_to - cam_dip) * minf(1, dt * (9.0 if tumble_arc > 0.0 else 5.0))

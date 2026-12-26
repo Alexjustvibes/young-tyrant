@@ -41,6 +41,7 @@ var vy := 0.0
 var mvx := 0.0
 var mvy := 0.0
 var prev_yaw := 0.0
+var prev_dir := 0.0
 var turn_rate := 0.0
 var tumble_t := 0.0
 var tumble_dir := 1.0
